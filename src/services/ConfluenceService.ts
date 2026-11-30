@@ -1,7 +1,11 @@
 import type { Site } from '../models/messages';
 import { MAX_NATIVE_PAYLOAD, type ToolCall } from '../models/tools';
 import { matchesSite, siteLink } from './sites';
-import { buildJiraRequest, isJiraCall, type JiraCall } from './JiraService';
+import { automationProject, buildJiraRequest, isJiraCall, type JiraCall } from './JiraService';
+import { changeWorkflowStatuses } from './JiraWorkflowAdmin';
+import { runEmrLabelMigration } from './JiraEmrMigration';
+import { inspectJiraLocalFieldLayout } from './JiraLocalFieldLayout';
+import { exportPlannerSyncPage } from './JiraPlannerSync';
 
 type Json = Record<string, any>;
 type Query = Record<string, string | number | undefined>;
@@ -215,7 +219,163 @@ export async function runConfluenceTool(site: Site, call: ToolCall): Promise<unk
   if (!matchesSite(location.href, site)) throw new ConfluenceError('The Confluence tab changed. Connect it again.');
   if (isJiraCall(call) !== (site.product === 'jira')) throw new ConfluenceError('Connect the correct Atlassian product first.');
   const cloud = site.deployment === 'cloud';
+  if (call.name === 'jira_export_planner_sync') {
+    if (!cloud) throw new ConfluenceError('This export requires Jira Cloud.');
+    return exportPlannerSyncPage(request => sendRequest(site, request, call), site.origin, call.input);
+  }
+  if (call.name === 'jira_preview_workflow_statuses' || call.name === 'jira_add_workflow_statuses') {
+    if (!cloud) throw new ConfluenceError('This tool requires Jira Cloud.');
+    return changeWorkflowStatuses(request => sendRequest(site, request, call), call);
+  }
+  if (call.name === 'jira_preview_emr_label_migration' || call.name === 'jira_apply_emr_label_migration') {
+    if (!cloud) throw new ConfluenceError('This tool requires Jira Cloud.');
+    return runEmrLabelMigration(request => sendRequest(site, request, call), call, site.origin);
+  }
+  if (call.name === 'jira_inspect_local_field_layout') {
+    if (!cloud) throw new ConfluenceError('This tool requires Jira Cloud.');
+    const {projectId, issueTypeId, fieldId} = call.input;
+    const [project, fields] = await Promise.all([
+      runConfluenceTool(site, {name: 'jira_get_project', input: {projectKey: projectId}}) as Promise<{
+        id: string; style?: string; issueTypes?: {id: string}[];
+      }>,
+      runConfluenceTool(site, {name: 'jira_list_fields', input: {}}) as Promise<{
+        results: {id: string; scope?: {type: string; project?: {id: string}}}[];
+      }>,
+    ]);
+    const field = fields.results.find(item => item.id === fieldId);
+    if (project.id !== projectId || project.style !== 'next-gen' || !project.issueTypes?.some(type => type.id === issueTypeId) ||
+      field?.scope?.type !== 'PROJECT' || field.scope.project?.id !== projectId) {
+      throw new ConfluenceError('Specify a field owned by the selected team-managed project and one of its work types.');
+    }
+    return inspectJiraLocalFieldLayout(request => sendRequest(site, request, call), call.input);
+  }
   const request = isJiraCall(call) ? buildJiraRequest(call, cloud) : buildRequest(call, cloud);
+  if (call.name === 'jira_remove_duplicate_category_label' || call.name === 'jira_remove_duplicate_status_label') {
+    const {issue, projectId, issueId, label} = call.input;
+    const category = call.name === 'jira_remove_duplicate_category_label';
+    const fieldId = category ? call.input.fieldId : 'status';
+    const expectedId = category ? call.input.optionId : call.input.statusId;
+    const fieldName = category ? 'Category' : 'Status';
+    const read = async () => {
+      const current = await sendRequest<{id: string; key: string; fields: {
+        project: {id: string}; labels: string[];
+      } & Record<string, unknown>}>(site, {path: request.path, query: {fields: `project,labels,${fieldId}`}}, call);
+      const field = current.fields[fieldId] as {id?: string; name?: string; value?: string} | undefined;
+      const value = category ? field?.value : field?.name;
+      if (![current.id, current.key.toUpperCase()].includes(issue.toUpperCase()) || current.id !== issueId ||
+        current.fields.project.id !== projectId || field?.id !== expectedId || value?.toLowerCase() !== label.toLowerCase()) {
+        throw new ConfluenceError(`The Jira issue or matching ${fieldName} changed. Review it before removing the label.`);
+      }
+      return current;
+    };
+    const before = await read();
+    if (!before.fields.labels.includes(label)) return {key: before.key, label, outcome: 'already removed'};
+    const metadata = await sendRequest<{fields: Record<string, {schema?: {custom?: string}; operations?: string[]}>}>(site,
+      {path: request.path + '/editmeta'}, call);
+    if (category && metadata.fields[fieldId]?.schema?.custom !== 'com.atlassian.jira.plugin.system.customfieldtypes:jwm-category') {
+      throw new ConfluenceError('Jira did not confirm the Category field.');
+    }
+    if (!metadata.fields.labels?.operations?.includes('remove')) {
+      throw new ConfluenceError('Jira did not confirm the label removal operation.');
+    }
+    await sendRequest<unknown>(site, request, call);
+    const after = await read();
+    if (after.fields.labels.includes(label)) throw new ConfluenceError('Jira did not confirm removal of the duplicate label.');
+    return {key: after.key, label, outcome: 'verified'};
+  }
+  if (call.name === 'jira_archive_issue') {
+    const {issue, projectKey, expectedSubtasks} = call.input;
+    const current = await sendRequest<{id: string; key: string; fields: {
+      project: {key: string}; issuetype: {subtask: boolean}; subtasks: {key: string}[];
+    }}>(site, {path: '/rest/api/3/issue/' + issue, query: {fields: 'project,issuetype,subtasks'}}, call);
+    if (![current.id, current.key.toUpperCase()].includes(issue.toUpperCase()) ||
+      current.fields.project.key.toUpperCase() !== projectKey.toUpperCase() || current.fields.issuetype.subtask ||
+      current.fields.subtasks.length !== expectedSubtasks) {
+      throw new ConfluenceError('The Jira issue, project, or subtask count changed. Review the issue before archiving.');
+    }
+    request.body = {issueIdsOrKeys: [current.id]};
+    const archived = await sendRequest<{numberOfIssuesUpdated?: number; errors?: Record<string, unknown>}>(site, request, call);
+    if (!archived.numberOfIssuesUpdated || Object.keys(archived.errors ?? {}).length) {
+      throw new ConfluenceError('Jira did not confirm the archive. Check the archived work items before retrying.');
+    }
+    return {issue: current.key, archived: archived.numberOfIssuesUpdated, subtasks: current.fields.subtasks.map(item => item.key)};
+  }
+  if (call.name === 'jira_create_private_filter') {
+    const defaults = await sendRequest<{scope?: string}>(site, { path: '/rest/api/3/filter/defaultShareScope' }, call);
+    if (defaults.scope !== 'PRIVATE') throw new ConfluenceError('Set your Jira filter default sharing to Private before creating a private filter.');
+  }
+  if (call.name === 'jira_update_private_filter') {
+    const {filterId, expectedJql, jql} = call.input;
+    type Filter = {id: string; jql: string; owner?: {accountId: string}; sharePermissions?: unknown[]; editPermissions?: unknown[]};
+    const lookup = {name: 'jira_get_filter', input: {filterId}} as const;
+    const owner = await runConfluenceTool(site, {name: 'jira_whoami', input: {}}) as {id: string};
+    const isPrivate = (filter: Filter) => filter.id === filterId && filter.owner?.accountId === owner.id &&
+      Array.isArray(filter.sharePermissions) && !filter.sharePermissions.length && !filter.editPermissions?.length;
+    const current = await runConfluenceTool(site, lookup) as Filter;
+    if (!isPrivate(current) || current.jql !== expectedJql) {
+      throw new ConfluenceError('Review the current JQL and confirm the filter is private and owned by the connected account.');
+    }
+    if (jql !== expectedJql) await sendRequest<unknown>(site, request, call);
+    const saved = await runConfluenceTool(site, lookup) as Filter;
+    if (!isPrivate(saved) || saved.jql !== jql) throw new ConfluenceError('Jira did not confirm the saved private query.');
+    return saved;
+  }
+  if (call.name === 'jira_create_automation_draft') {
+    const identity = await sendRequest<{id: string}>(site, { path: '/rest/api/3/myself' }, {
+      name: 'jira_whoami', input: {},
+    });
+    const {rule} = request.body as {rule: Record<string, unknown>};
+    rule.actor = { type: 'ACCOUNT_ID', actor: identity.id };
+    rule.authorAccountId = identity.id;
+  }
+  if (call.name === 'jira_associate_local_field') {
+    const {projectId, fieldId} = call.input;
+    const project = await sendRequest<{id?: string; style?: string}>(site, {path: '/rest/api/3/project/' + projectId}, call);
+    const fields = await sendRequest<{results: {id: string; scope?: {type: string; project?: {id: string}}}[]}>(site, {
+      path: '/rest/api/3/field',
+    }, {name: 'jira_list_fields', input: {}});
+    const field = fields.results.find(item => item.id === fieldId);
+    if (project.id !== projectId || project.style !== 'next-gen' || field?.scope?.type !== 'PROJECT' || field.scope.project?.id !== projectId) {
+      throw new ConfluenceError('Specify a field owned by this team-managed Jira project.');
+    }
+  }
+  if (call.name === 'jira_set_automation_state') {
+    const {cloudId, projectId, ruleId, expectedName, state} = call.input;
+    const lookup = { name: 'jira_get_automation_rule', input: {cloudId, projectId, ruleId} } as const;
+    const before = await runConfluenceTool(site, lookup) as {rule: {name?: string; state?: string}};
+    if (before.rule.name !== expectedName) throw new ConfluenceError('The Jira automation name changed. Read the rule before making changes.');
+    if (before.rule.state !== state) await sendRequest<unknown>(site, request, call);
+    const after = await runConfluenceTool(site, lookup) as typeof before;
+    if (after.rule.name !== expectedName || after.rule.state !== state) throw new ConfluenceError('Jira did not confirm the requested automation state.');
+    return {ruleId, name: expectedName, state, verified: true};
+  }
+  const result = await sendRequest<unknown>(site, request, call);
+  if (call.name === 'jira_create_automation_draft') {
+    const {ruleUuid} = result as {ruleUuid?: string};
+    if (!ruleUuid || !/^[0-9a-f-]{36}$/i.test(ruleUuid)) throw new ConfluenceError('Jira did not return the new rule ID. Check the project rules before retrying.');
+    const saved = await runConfluenceTool(site, { name: 'jira_get_automation_rule',
+      input: {cloudId: call.input.cloudId, projectId: call.input.projectId, ruleId: ruleUuid} }) as {rule: {state?: string}};
+    if (saved.rule.state !== 'DISABLED') throw new ConfluenceError('Jira did not confirm that automation is disabled. Check the project rules before retrying.');
+    return {ruleUuid, state: saved.rule.state, verified: true};
+  }
+  if (call.name === 'jira_create_private_filter') {
+    const saved = result as { id?: string; sharePermissions?: unknown[]; editPermissions?: unknown[] };
+    if (!saved.id || !Array.isArray(saved.sharePermissions) || saved.sharePermissions.length || saved.editPermissions?.length) {
+      throw new ConfluenceError('Jira did not confirm private sharing. Check the saved filter before repeating.');
+    }
+  }
+  if (call.name === 'jira_get_automation_rule') {
+    const {rule} = result as { rule?: {ruleScopeARIs?: string[]} };
+    const scope = rule?.ruleScopeARIs;
+    if (scope?.length !== 1 || scope[0] !== automationProject(call.input.cloudId, call.input.projectId)) {
+      throw new ConfluenceError('This Jira automation rule is not limited to the specified project.');
+    }
+  }
+  return result;
+}
+
+async function sendRequest<T>(site: Site, request: Request, call: ToolCall): Promise<T> {
+  if (!matchesSite(location.href, site)) throw new ConfluenceError('The Confluence tab changed. Connect it again.');
   const url = new URL(site.context + request.path, site.origin);
   for (const [key, value] of Object.entries(request.query ?? {})) {
     if (value !== undefined) url.searchParams.set(key, String(value));
@@ -249,6 +409,15 @@ export async function runConfluenceTool(site: Site, call: ToolCall): Promise<unk
     if (response.status === 409 || (versionError && /version.*(conflict|increment|mismatch|current|number)/i.test(JSON.stringify(versionError)))) {
       throw new ConfluenceError('Confluence reported a version conflict. Read the current page and reconcile your edits.', 409);
     }
+    if (isJiraCall(call) && [400, 422].includes(response.status)) {
+      const detail = await readJson(response).catch(() => undefined);
+      const messages = Array.isArray(detail?.errorMessages) ? detail.errorMessages : [];
+      const errors = detail?.errors && typeof detail.errors === 'object' ? Object.values(detail.errors) : [];
+      const explanation = [detail?.message, detail?.errorMessage, ...messages, ...errors]
+        .filter((value): value is string => typeof value === 'string' && Boolean(value.trim()))
+        .map(value => value.trim()).join(' ').slice(0, 800);
+      if (explanation) throw new ConfluenceError('Jira rejected the request. ' + explanation, response.status);
+    }
     const messages: Record<number, string> = {
       403: 'Confluence denied access. Check your Confluence account permissions.',
       404: 'Confluence did not find this resource. Check the deployment, context path, and ID.',
@@ -257,10 +426,10 @@ export async function runConfluenceTool(site: Site, call: ToolCall): Promise<unk
     throw new ConfluenceError(messages[response.status] ?? `Confluence returned HTTP ${response.status}.`, response.status);
   }
   // Jira confirms a created issue link with HTTP 201 and an empty body.
-  if (call.name === 'jira_link_issues' && response.status === 201) return {};
-  if (response.status === 204) return { pageId: 'pageId' in call.input ? call.input.pageId : undefined };
+  if ((call.name === 'jira_link_issues' && response.status === 201) || call.name === 'jira_set_automation_state') return {} as T;
+  if (response.status === 204) return { pageId: 'pageId' in call.input ? call.input.pageId : undefined } as T;
   if (!/\bapplication\/(?:[\w.+-]+\+)?json\b/i.test(response.headers.get('content-type') ?? '')) {
     throw new ConfluenceError('Confluence returned a non-JSON page. Check sign-in and the context path.');
   }
-  return normalize(call, await readJson(response), response, url, site);
+  return normalize(call, await readJson(response), response, url, site) as T;
 }

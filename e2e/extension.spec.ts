@@ -288,6 +288,7 @@ test('Sidebar runs versioned scripts with activity logs and keeps Jira bound ind
       if (url.pathname === '/rest/api/3/myself') return json(route, { accountId: 'jira-signed-in', displayName: 'Jira user' });
       if (url.pathname === '/rest/api/3/search/jql') {
         expect(url.searchParams.get('jql')).toBe('project = TEST');
+        expect(url.searchParams.get('fields')).toBe('summary,timeoriginalestimate,timespent,customfield_321');
         return json(route, { issues: [{ key: 'TEST-1', fields: { summary: 'Fixture issue' } }], isLast: true });
       }
       if (url.pathname === '/rest/api/3/issue/TEST-1/comment') {
@@ -325,7 +326,8 @@ test('Sidebar runs versioned scripts with activity logs and keeps Jira bound ind
     await ui.getByRole('button', { name: 'Jira', exact: true }).click();
     await ui.getByRole('button', { name: 'Connect tab' }).click();
     await expect(ui.getByText('Jira user', { exact: true })).toBeVisible();
-    await ui.getByLabel('Inputs as JSON').fill('{"jql":"project = TEST"}');
+    await ui.getByLabel('Inputs as JSON').fill(JSON.stringify({jql:'project = TEST',
+      fields:['summary','timeoriginalestimate','timespent','customfield_321']}));
     await ui.getByRole('button', { name: 'Run tool' }).click();
     await expect(ui.getByLabel('Tool result')).toContainText('TEST-1');
     await ui.getByLabel('Tool', { exact: true }).selectOption('jira_add_comment');
@@ -538,7 +540,24 @@ test('Planner heading export follows Jira pagination and carries current summari
       const url = new URL(route.request().url());
       if (url.pathname === '/jira/projects') return route.fulfill({ contentType: 'text/html', body: '<title>Test Jira</title>' });
       if (url.pathname === '/rest/api/3/myself') return json(route, { accountId: 'user', displayName: 'Test user' });
+      if (url.pathname === '/rest/api/3/project/TEST') return json(route, {id:'100',key:'TEST',name:'Test Planner transfer'});
+      if (url.pathname === '/rest/api/3/field') return json(route, [
+        {id:'customfield_123',name:'Category',schema:{custom:'com.atlassian.jira.plugin.system.customfieldtypes:jwm-category'}},
+        {id:'customfield_124',name:'EMR',scope:{type:'PROJECT',project:{id:'100'}}},
+      ]);
       if (url.pathname === '/rest/api/3/search/jql') {
+        if (route.request().method() === 'POST') {
+          const body = route.request().postDataJSON();
+          expect(body.jql).toBe('project = 100 ORDER BY key');
+          expect(body.properties).toEqual(['plannerSource']);
+          const next = body.nextPageToken === 'next-sync';
+          return json(route, {issues:[{id:next?'201':'200',key:next?'TEST-2':'TEST-1',
+            properties:next?{plannerSource:'planner-src-fixture'}:{},
+            fields:{summary:'Current Jira task',project:{id:'100'},labels:[],issuetype:{subtask:false},
+              updated:'2026-11-30T12:00:00Z',status:{name:'Paused',statusCategory:{key:'new'}},
+              customfield_123:{value:'Implementation'},customfield_124:['MOIS']}}],
+            ...(next?{}:{nextPageToken:'next-sync'})});
+        }
         expect(url.searchParams.get('jql')).toContain('project = "TEST" ORDER BY key');
         const next = url.searchParams.get('nextPageToken');
         const key = next ? 'TEST-2' : 'TEST-1';
@@ -561,6 +580,12 @@ test('Planner heading export follows Jira pagination and carries current summari
     expect(csv).toContain('"OutlineNumber","Title","Bucket","Description"');
     expect(csv).toContain('"2","Current TEST-2","Done","' + jira + '/browse/TEST-2');
     await expect(ui.getByRole('status')).toContainText('Exported 2 Jira headings.');
+    const sync = ui.waitForEvent('download');
+    await ui.getByRole('button', { name: 'Download Planner sync JSON' }).click();
+    const payload = JSON.parse(await readFile((await (await sync).path())!, 'utf8'));
+    expect(payload).toMatchObject({format:'jira-planner-sync/v1',source:{origin:jira,projectId:'100',projectKey:'TEST'},
+      tasks:[{issueId:'201',key:'TEST-2',bucket:'Paused',category:'Implementation',emr:['MOIS'],subtask:false}]});
+    expect(payload.tasks).toHaveLength(1);
   } finally { await close(); }
 });
 
@@ -651,7 +676,7 @@ test('direct Planner transfer adopts a CSV parent, creates a child, resumes and 
     await ui.getByRole('button',{name:'Connect tab'}).click();
     await expect(ui.getByText('Test user',{exact:true})).toBeVisible();
     const input={source:'planner-browser',plan:{id:'plan',title:'Original',url:'https://planner.cloud.microsoft/sample'},plannerRecords:{resources:[{id:'r1',name:'Pilot owner',userPrincipalName:'pilot@example.org'}],assignments:[{taskId:'c-1',resourceId:'r1'}],buckets:[{id:'b1',name:'Active'},{id:'b2',name:'Empty bucket'}]},tasks:[
-      {id:'c-1',title:'Pilot',bucket:'Active',assignedTo:['Pilot owner'],priority:'Medium',labels:['pilot'],duration:3600,work:7200,actualWork:1800,remainingWork:5400,
+      {id:'c-1',title:'Pilot',bucket:'Active',assignedTo:['Pilot owner'],priority:'Medium',labels:['pilot'],duration:3600,work:7200,actualWork:1800,remainingWork:5400,description:'Confirm&#160;decision &#128522;',
        percentComplete:0,conversationReferences:[{teamsConversationId:'example-thread'}],
        history:{state:'complete',events:[{editType:'TaskCreated',timestamp:'2026-10-10T00:00:00Z'}]},
        customFields:{'Readiness Assessment':'Ready','Complexity Score':'Not complex','Ticket #':'SCTASK01 A2'},
@@ -673,7 +698,8 @@ test('direct Planner transfer adopts a CSV parent, creates a child, resumes and 
     expect(parentIssue.start).toBe('2026-11-23');
     expect(parentIssue.duedate).toBe('2027-12-31');
     expect(parentIssue.description).toMatchObject({type:'doc',content:expect.arrayContaining([
-      expect.objectContaining({type:'heading',content:[{type:'text',text:'Attachments'}]})
+      expect.objectContaining({type:'heading',content:[{type:'text',text:'Attachments'}]}),
+      {type:'paragraph',content:[{type:'text',text:'Confirm\u00a0decision 😊'}]},
     ])});
     const currentDescription = () => JSON.stringify(parentIssue.description);
     for(const omitted of ['Change history','Working duration','Total effort','Completed effort','Remaining effort','Planner owners:','Bucket:','Labels:','Schedule','Planner source','Planner card ID:','Plan: Original','Priority: Medium','Progress','Related work','example-thread']) {
@@ -799,4 +825,621 @@ test('shared cards keep the primary available, sort the configured owner last an
   expect(writes).toBe(1);
   expect(fields.customfield_88).toEqual([{accountId:'other'},{accountId:'manager'}]);
   expect([...warnings].join(' ')).toContain('2 exact matches');
+});
+
+test('Planner board rules preview live differences before applying selected, unchanged matches', async () => {
+  const jira = 'https://jira-fixture.atlassian.net';
+  const { browser, close, uiUrl } = await openExtension(jira);
+  const categories = [{ id: '110', value: 'Blocked' }, { id: '111', value: 'Zombie' },
+    { id: '112', value: 'Templates' }, { id: '113', value: 'Backlog needs assignment' }];
+  const writes: string[] = [];
+  const makeIssue = (key: string, card: string, summary: string, category: typeof categories[number], parent?: string) => ({
+    key, fields: { project: { key: 'TEST' }, summary, category: category as typeof category | null, labels: ['keep'],
+      status: { name: 'To Do' }, issuetype: { id: parent ? '11' : '10', subtask: !!parent },
+      description: parent ? card + '\nstep-a' : 'Planner card ID: ' + card, ...(parent ? { parent: { key: parent } } : {}) },
+  });
+  const issues = [
+    makeIssue('TEST-1', 'a', 'Implementation task', categories[0]),
+    makeIssue('TEST-2', 'b', 'Deferred task', categories[1]),
+    makeIssue('TEST-3', 'c', 'Sample template', categories[2]),
+    makeIssue('TEST-4', 'd', 'Queue for assignment', categories[3]),
+    makeIssue('TEST-5', 'a', 'Checklist step', categories[0], 'TEST-1'),
+  ];
+  try {
+    const tab = await browser.newPage();
+    await tab.route(jira + '/**', route => {
+      const url = new URL(route.request().url());
+      const path = url.pathname;
+      const method = route.request().method();
+      if (method !== 'GET') writes.push(method + ' ' + path);
+      if (path === '/jira/projects') return route.fulfill({ contentType: 'text/html', body: '<title>Test Jira</title>' });
+      if (path === '/rest/api/3/myself') return json(route, { accountId: 'user', displayName: 'Test user' });
+      if (path === '/rest/api/3/project/TEST') return json(route, { id: '100', key: 'TEST' });
+      if (path === '/rest/api/3/search/jql') return json(route, { issues });
+      if (path.includes('/createmeta/')) return json(route, { total: 1, fields: [
+        { fieldId: 'category', schema: { custom: 'com.atlassian.jira.plugin.system.customfieldtypes:jwm-category' }, allowedValues: categories },
+      ] });
+      if (path === '/rest/gira/1/' && method === 'POST') {
+        const value = route.request().postDataJSON().variables.input.value;
+        expect(value).toBe('Implementation');
+        categories.push({ id: '114', value });
+        return json(route, { data: { createJwmCategory: { success: true, category: { option: { optionId: '114', value } } } } });
+      }
+      const issue = issues.find(item => path.startsWith('/rest/api/3/issue/' + item.key));
+      if (!issue) return json(route, {}, 404);
+      if (path.endsWith('/transitions')) {
+        if (method === 'GET') return json(route, { transitions: issue.key === 'TEST-1' ? [{ id: '7', to: { name: 'Blocked' } }] : [] });
+        expect(route.request().postDataJSON().transition.id).toBe('7');
+        issue.fields.status.name = 'Blocked';
+        return blank(route);
+      }
+      if (method === 'PUT') {
+        const fields = route.request().postDataJSON().fields;
+        issue.fields.category = categories.find(option => option.id === fields.category?.id) ?? null;
+        if (fields.labels) issue.fields.labels = fields.labels;
+        return blank(route);
+      }
+      return json(route, issue);
+    });
+    await tab.goto(jira + '/jira/projects');
+    const ui = await browser.newPage();
+    await ui.setViewportSize({ width: 500, height: 1000 });
+    await ui.goto(uiUrl + '/sidepanel.html');
+    await ui.getByRole('button', { name: 'Jira', exact: true }).click();
+    await ui.getByRole('button', { name: 'Connect tab' }).click();
+    await expect(ui.getByText('Test user', { exact: true })).toBeVisible();
+    await ui.getByRole('button', { name: 'Planner conversion' }).click();
+    await ui.getByLabel('Jira project key').fill('TEST');
+    const input = { plan: { id: 'fixture', title: 'Sample board' }, tasks: [
+      { id: 'a', title: 'Implementation task', bucket: 'Blocked', labels: ['Implementation'], checklist: [{ id: 'step-a', title: 'Checklist step' }] },
+      { id: 'b', title: 'Deferred task', bucket: 'Zombie' },
+      { id: 'c', title: 'Sample template', bucket: 'Templates' },
+      { id: 'd', title: 'Queue for assignment', bucket: 'Backlog needs assignment' },
+    ] };
+    const rules = { rules: [
+      { match: { bucket: 'Blocked' }, status: 'Blocked', category: null, addLabels: ['workflow-review'] },
+      { match: { label: 'Implementation' }, category: 'Implementation' },
+      { match: { bucket: 'Zombie' }, status: 'Frozen', category: null },
+      { match: { bucket: 'Templates' }, review: 'Review whether to retire the template card.' },
+      { match: { bucket: 'Backlog needs assignment' }, category: null },
+    ] };
+    await ui.getByLabel('Planner export JSON').setInputFiles({ name: 'pilot.json', mimeType: 'application/json',
+      buffer: Buffer.from(JSON.stringify(input)) });
+    const panel = ui.locator('details').filter({ has: ui.getByText('Transform an existing Jira board', { exact: true }) });
+    await panel.locator('summary').first().click();
+    await panel.getByLabel('Board rules JSON').fill('{}');
+    await expect(panel.getByRole('alert')).toBeVisible();
+    await panel.getByLabel('Board rules file').setInputFiles({ name: 'rules.json', mimeType: 'application/json',
+      buffer: Buffer.from(JSON.stringify(rules, null, 2)) });
+    await panel.getByRole('button', { name: 'Preview Jira changes' }).click();
+    await expect(panel.getByText('3 ready to apply · 2 to review · 5 matched Planner rows')).toBeVisible();
+    await expect(panel.getByText('Status · To Do → Blocked')).toBeVisible();
+    await expect(panel.getByText('Jira needs a single available transition to Frozen without extra required input.')).toBeVisible();
+    await expect(panel.getByText('Review · Review whether to retire the template card.')).toBeVisible();
+    expect(writes).toEqual([]);
+    await expect(panel.getByRole('button', { name: 'Apply 0 selected Jira changes' })).toBeDisabled();
+    if (process.env.PLANNER_BOARD_SCREENSHOT) await panel.screenshot({ path: process.env.PLANNER_BOARD_SCREENSHOT });
+    const download = ui.waitForEvent('download');
+    await panel.getByRole('button', { name: 'Download board report JSON' }).click();
+    const report = JSON.parse(await readFile((await (await download).path())!, 'utf8'));
+    expect(report.rows.find((row: {key: string}) => row.key === 'TEST-1').changes)
+      .toEqual({ status: 'Blocked', category: 'Implementation', labels: ['keep', 'workflow-review'] });
+    expect(report.rows.find((row: {key: string}) => row.key === 'TEST-5').changes).toEqual({ category: 'Implementation' });
+    await panel.getByLabel('Select all ready changes').check();
+    issues[3].fields.labels.push('concurrent-edit');
+    await panel.getByRole('button', { name: 'Apply 3 selected Jira changes' }).click();
+    await expect(panel.getByRole('status')).toContainText('Verified 2 of 3 selected Jira changes');
+    await expect(panel.getByText('TEST-4 · Jira changed since the preview. Refresh the preview.')).toBeVisible();
+    expect(writes).toEqual(['POST /rest/gira/1/', 'PUT /rest/api/3/issue/TEST-1', 'POST /rest/api/3/issue/TEST-1/transitions',
+      'PUT /rest/api/3/issue/TEST-5']);
+    expect(issues[0].fields.labels).toEqual(['keep', 'workflow-review']);
+    expect(issues[0].fields.status.name).toBe('Blocked');
+    expect(issues[3].fields.category?.value).toBe('Backlog needs assignment');
+    expect(issues[4].fields.status.name).toBe('To Do');
+    await panel.getByRole('button', { name: 'Preview Jira changes' }).click();
+    await expect(panel.getByText('1 ready to apply · 2 to review · 5 matched Planner rows')).toBeVisible();
+  } finally { await close(); }
+});
+
+test('Jira admin tools keep workflow changes scoped, filters private, and new rules disabled', async () => {
+  const jira = 'https://jira-fixture.atlassian.net';
+  const cloudId = '182b9218-d56a-453d-9659-3f29ea2aa7eb';
+  const ruleId = '0192e5ac-0e25-71de-ba7b-d972e6a2049a';
+  const ruleScope = 'ari:cloud:jira:' + cloudId + ':project/100';
+  const { browser, close, uiUrl } = await openExtension(jira);
+  const originalStatus = { id: '20', name: 'To Do', statusReference: '20', statusCategory: 'TODO' };
+  const originalTransition = { id: '10', name: 'To Do', type: 'GLOBAL', toStatusReference: '20', actions: [{ ruleKey: 'keep-this' }] };
+  let statuses: ({id?: string; name: string; statusReference: string; statusCategory: string})[] = [originalStatus];
+  let workflow = {
+    id: 'wf', name: 'Project tasks', isEditable: true, scope: { type: 'PROJECT', project: { id: '100' } },
+    version: { id: 'v1', versionNumber: 0 }, statuses: [{ statusReference: '20', properties: {} }], transitions: [originalTransition],
+  };
+  let sharedWorkflow = true;
+  let updateCount = 0;
+  let validateCount = 0;
+  let publicFilterDefault = true;
+  let createdFilters = 0;
+  let createdRules = 0;
+  let ruleState = 'DISABLED';
+  let associated = false;
+  let archiveRequests = 0;
+  let categoryLabels = ['Implementation', 'paused'];
+  let removedCategoryLabels = 0;
+  try {
+    const tab = await browser.newPage();
+    await tab.route(jira + '/**', route => {
+      const url = new URL(route.request().url());
+      const path = url.pathname;
+      if (path === '/jira/projects') return route.fulfill({ contentType: 'text/html', body: '<title>Test Jira</title>' });
+      if (path === '/rest/api/3/myself') return json(route, { accountId: 'user', displayName: 'Test user' });
+      if (path === '/rest/api/3/workflows') {
+        expect(route.request().postDataJSON()).toEqual({projectAndIssueTypes: [{projectId: '100', issueTypeId: '10'}]});
+        return json(route, {workflows:[workflow], statuses});
+      }
+      if (path.endsWith('/issueTypeUsages')) return json(route, {workflowId:'wf',projectId:'100',
+        issueTypes:{values:[{id:'10'}, ...(sharedWorkflow ? [{id:'11'}] : [])]}});
+      if (path === '/rest/api/3/workflows/update/validation') {
+        validateCount++;
+        expect(route.request().postDataJSON().payload.workflows[0].transitions[0]).toEqual(originalTransition);
+        return json(route, {errors: []});
+      }
+      if (path === '/rest/api/3/workflows/update') {
+        updateCount++;
+        const body = route.request().postDataJSON();
+        expect(body.workflows[0].transitions[0]).toEqual(originalTransition);
+        expect(body.workflows[0].transitions[1]).toMatchObject({name:'Blocked',type:'GLOBAL'});
+        expect(body.workflows[0].version.versionNumber).toBe(0);
+        statuses = body.statuses;
+        workflow = { ...workflow, ...body.workflows[0], version: { id:'v2', versionNumber:2 } };
+        return json(route, {taskId:null});
+      }
+      if (path === '/rest/api/3/project/100') return json(route, {id:'100',style:'next-gen',issueTypes:[{id:'10',name:'Task'}]});
+      if (path === '/rest/gira/1/') {
+        expect(route.request().postDataJSON()).toMatchObject({operationName:'ToolkitReadFieldLayout',variables:{projectId:'100',issueTypeId:'10'}});
+        return json(route, {data:{issueLayoutConfiguration:{
+          issueLayoutResult:{id:'layout-1',containers:[{containerType:'PRIMARY',items:{nodes:[{fieldItemId:'field-1',containerPosition:3}]}}]},
+          metadata:{configuration:{items:{nodes:[{key:'customfield_123',fieldItemId:'field-1',name:'EMR',
+            availability:{context:{id:'context-1',layoutOwnerIds:['10']},isHiddenByAppAccessRules:false}}]}}},
+        }}});
+      }
+      if (path === '/rest/api/3/issue/TEST-2') return json(route, {id:'220',key:'TEST-2',fields:{
+        project:{key:'TEST'},issuetype:{subtask:false},subtasks:[{key:'TEST-3'}],
+      }});
+      if (path === '/rest/api/3/issue/TEST-6/editmeta') return json(route, {fields:{
+        customfield_124:{schema:{custom:'com.atlassian.jira.plugin.system.customfieldtypes:jwm-category'}},
+        labels:{operations:['set','remove']},
+      }});
+      if (path === '/rest/api/3/issue/TEST-6') {
+        if (route.request().method() === 'PUT') {
+          expect(url.searchParams.get('notifyUsers')).toBe('false');
+          const expected = removedCategoryLabels === 0 ? 'Implementation' : 'paused';
+          expect(route.request().postDataJSON()).toEqual({update:{labels:[{remove:expected}]}});
+          categoryLabels = categoryLabels.filter(label => label !== expected);
+          removedCategoryLabels++;
+          return blank(route);
+        }
+        return json(route, {id:'226',key:'TEST-6',fields:{project:{id:'100'}, labels:categoryLabels,
+          status:{id:'40',name:'Paused'},
+          customfield_124:{id:'30',value:'Implementation'}}});
+      }
+      if (path === '/rest/api/3/issue/archive') {
+        archiveRequests++;
+        expect(route.request().method()).toBe('PUT');
+        expect(route.request().postDataJSON()).toEqual({issueIdsOrKeys:['220']});
+        return json(route, {numberOfIssuesUpdated:2,errors:{}});
+      }
+      if (path === '/rest/api/3/field') return json(route, [{id:'customfield_123',scope:{type:'PROJECT',project:{id:'100'}}}]);
+      if (path === '/rest/api/3/field/association') {
+        expect(route.request().postDataJSON()).toEqual({associationContexts:[{type:'PROJECT_ID',identifier:100}],
+          fields:[{type:'FIELD_ID',identifier:'customfield_123'}]});
+        associated = true;
+        return blank(route);
+      }
+      if (path === '/rest/api/3/filter/defaultShareScope') return json(route, {scope: publicFilterDefault?'AUTHENTICATED':'PRIVATE'});
+      if (path === '/rest/api/3/filter') {
+        createdFilters++;
+        expect(route.request().postDataJSON()).toEqual({ name:'My work', jql:'project = TEST', sharePermissions:[], editPermissions:[] });
+        return json(route, {id:'88', sharePermissions:[], editPermissions:[]});
+      }
+      const automation = '/gateway/api/automation/public/jira/' + cloudId + '/rest/v1/rule';
+      if (path === automation) {
+        createdRules++;
+        const {rule} = route.request().postDataJSON();
+        expect(rule).toMatchObject({ state:'DISABLED', actor:{ type:'ACCOUNT_ID', actor:'user' }, ruleScopeARIs:[ruleScope] });
+        return json(route, {ruleUuid:ruleId}, 201);
+      }
+      if (path === automation + '/' + ruleId) {
+        expect(url.searchParams.get('redactSensitiveFields')).toBe('true');
+        return json(route, {rule:{name:'Demo',state:ruleState,ruleScopeARIs:[ruleScope]}});
+      }
+      if (path === automation + '/' + ruleId + '/state') {
+        ruleState = route.request().postDataJSON().value;
+        return route.fulfill({status:200,body:''});
+      }
+      return json(route, {}, 404);
+    });
+    await tab.goto(jira + '/jira/projects');
+    const ui = await browser.newPage();
+    await ui.goto(uiUrl + '/sidepanel.html');
+    await ui.getByRole('button',{name:'Jira',exact:true}).click();
+    await ui.getByRole('button',{name:'Connect tab'}).click();
+    await expect(ui.getByText('Test user',{exact:true})).toBeVisible();
+    async function tool(name: string, input: object) {
+      await ui.getByLabel('Tool',{exact:true}).selectOption(name);
+      await ui.getByLabel('Inputs as JSON').fill(JSON.stringify(input));
+      await ui.getByRole('button',{name:'Run tool',exact:true}).click();
+    }
+    const proposal = {projectId:'100',issueTypeId:'10',expectedVersion:0,statuses:[{name:'Blocked',category:'IN_PROGRESS'}]};
+    await tool('jira_add_workflow_statuses', proposal);
+    await expect(ui.getByRole('alert')).toContainText('only the specified work type');
+    expect(validateCount).toBe(0);
+    sharedWorkflow = false;
+    await tool('jira_preview_workflow_statuses', proposal);
+    await expect(ui.getByLabel('Tool result')).toContainText('"ready": true');
+    expect(updateCount).toBe(0);
+    await tool('jira_add_workflow_statuses', proposal);
+    await expect(ui.getByLabel('Tool result')).toContainText('"verified": true');
+    expect(updateCount).toBe(1);
+    await tool('jira_add_workflow_statuses', proposal);
+    await expect(ui.getByRole('alert')).toContainText('Read its current version');
+    expect(updateCount).toBe(1);
+    await tool('jira_create_private_filter', {name:'My work',jql:'project = TEST'});
+    await expect(ui.getByRole('alert')).toContainText('default sharing to Private');
+    expect(createdFilters).toBe(0);
+    publicFilterDefault = false;
+    await tool('jira_create_private_filter', {name:'My work',jql:'project = TEST'});
+    await expect(ui.getByLabel('Tool result')).toContainText('"id": "88"');
+    expect(createdFilters).toBe(1);
+    await tool('jira_create_automation_draft', {cloudId,projectId:'100',name:'Demo',trigger:{type:'example'},components:[]});
+    await expect(ui.getByLabel('Tool result')).toContainText('"state": "DISABLED"');
+    expect(createdRules).toBe(1);
+    await tool('jira_set_automation_state', {cloudId,projectId:'101',ruleId,expectedName:'Demo',state:'ENABLED'});
+    await expect(ui.getByRole('alert')).toContainText('specified project');
+    expect(ruleState).toBe('DISABLED');
+    await tool('jira_set_automation_state', {cloudId,projectId:'100',ruleId,expectedName:'Demo',state:'ENABLED'});
+    await expect(ui.getByLabel('Tool result')).toContainText('"state": "ENABLED"');
+    await tool('jira_associate_local_field', {projectId:'100',fieldId:'customfield_999'});
+    await expect(ui.getByRole('alert')).toContainText('owned by this team-managed Jira project');
+    expect(associated).toBe(false);
+    await tool('jira_associate_local_field', {projectId:'100',fieldId:'customfield_123'});
+    await expect(ui.getByLabel('Tool result')).toBeVisible();
+    expect(associated).toBe(true);
+    await tool('jira_inspect_local_field_layout',{projectId:'100',issueTypeId:'99',fieldId:'customfield_123'});
+    await expect(ui.getByRole('alert')).toContainText('one of its work types');
+    await tool('jira_inspect_local_field_layout',{projectId:'100',issueTypeId:'10',fieldId:'customfield_123'});
+    await expect(ui.getByLabel('Tool result')).toContainText('"section": "PRIMARY"');
+    const cleanup = {issue:'TEST-6',issueId:'226',projectId:'100',fieldId:'customfield_124',optionId:'30',label:'Implementation'};
+    await tool('jira_remove_duplicate_category_label',{...cleanup,optionId:'31'});
+    await expect(ui.getByRole('alert')).toContainText('matching Category changed');
+    expect(removedCategoryLabels).toBe(0);
+    await tool('jira_remove_duplicate_category_label',cleanup);
+    await expect(ui.getByLabel('Tool result')).toContainText('"outcome": "verified"');
+    expect(categoryLabels).toEqual(['paused']);
+    await tool('jira_remove_duplicate_category_label',cleanup);
+    await expect(ui.getByLabel('Tool result')).toContainText('"outcome": "already removed"');
+    expect(removedCategoryLabels).toBe(1);
+    const statusCleanup = {issue:'TEST-6',issueId:'226',projectId:'100',statusId:'40',label:'paused'};
+    await tool('jira_remove_duplicate_status_label',{...statusCleanup,statusId:'41'});
+    await expect(ui.getByRole('alert')).toContainText('matching Status changed');
+    expect(categoryLabels).toEqual(['paused']);
+    await tool('jira_remove_duplicate_status_label',statusCleanup);
+    await expect(ui.getByLabel('Tool result')).toContainText('"outcome": "verified"');
+    expect(categoryLabels).toEqual([]);
+    expect(removedCategoryLabels).toBe(2);
+    await tool('jira_archive_issue', {projectKey:'OTHER',issue:'TEST-2',expectedSubtasks:1});
+    await expect(ui.getByRole('alert')).toContainText('Review the issue before archiving');
+    await tool('jira_archive_issue', {projectKey:'TEST',issue:'TEST-2',expectedSubtasks:0});
+    await expect(ui.getByRole('alert')).toContainText('Review the issue before archiving');
+    expect(archiveRequests).toBe(0);
+    await tool('jira_archive_issue', {projectKey:'TEST',issue:'TEST-2',expectedSubtasks:1});
+    await expect(ui.getByLabel('Tool result')).toContainText('"archived": 2');
+    expect(archiveRequests).toBe(1);
+  } finally { await close(); }
+});
+
+test('the shared Jira field tool creates and places a project-local field through Chrome', async () => {
+  const jira = 'https://jira-fixture.atlassian.net';
+  const { browser, close, uiUrl } = await openExtension(jira);
+  let created = 0;
+  let placements = 0;
+  let onLayout = false;
+  let editable = true;
+  let columnSelections = 0;
+  const field = {id:'customfield_501', name:'Statement of work', scope:{type:'PROJECT',project:{id:'100'}},
+    schema:{custom:'com.atlassian.jira.plugin.system.customfieldtypes:labels'}};
+  try {
+    await browser.route(jira + '/**', route => {
+      const pathname = new URL(route.request().url()).pathname;
+      const html = (body: string) => route.fulfill({contentType:'text/html',body:`<!doctype html><title>Fixture</title>${body}`});
+      if (pathname === '/jira/projects') return html('<h1>Test Jira</h1>');
+      if (pathname === '/rest/api/3/myself') return json(route, {accountId:'user',displayName:'Test user'});
+      if (pathname === '/rest/api/3/project/TEST') return json(route, {id:'100',key:'TEST',style:'next-gen',projectTypeKey:'business',
+        issueTypes:[{id:'10',name:'Task'}]});
+      if (pathname === '/rest/api/3/field') return json(route, created ? [field] : []);
+      if (pathname === '/rest/api/3/issue/createmeta/TEST/issuetypes/10') return json(route, onLayout && editable ? {total:1,fields:[{fieldId:field.id}]} : {total:0,fields:[]});
+      if (pathname === '/rest/api/3/issue/TEST-7') return json(route,{key:'TEST-7',fields:{project:{id:'100'},issuetype:{id:'10'}}});
+      if (pathname === '/rest/api/3/issue/TEST-7/editmeta') return json(route,{fields:onLayout&&editable?{[field.id]:{operations:['set']}}:{}});
+      if (pathname === '/fixture/create') {
+        expect(route.request().postDataJSON()).toEqual({name:field.name,type:'Labels'});
+        created++;
+        return blank(route);
+      }
+      if (pathname === '/fixture/place') {
+        placements++;
+        onLayout = true;
+        editable = true;
+        return blank(route);
+      }
+      if (pathname === '/fixture/detach') {
+        expect(onLayout).toBe(true);
+        onLayout = false;
+        return blank(route);
+      }
+      if (pathname === '/fixture/rename') {
+        field.name = route.request().postDataJSON().name;
+        return blank(route);
+      }
+      if (pathname === '/fixture/show-column') {
+        columnSelections++;
+        return blank(route);
+      }
+      if (pathname === '/jira/core/projects/TEST/list') return html(`
+        <button aria-label="Configure columns" onclick="document.getElementById('columns').hidden=false"></button>
+        <section id="columns" hidden><label>Search columns<input role="combobox" aria-controls="options"></label>
+        <div id="options"><button role="option" id="add-field"><span>${field.name}</span><span>Labels</span></button></div></section>
+        <script>
+          document.getElementById('add-field').onclick=async()=>{
+            await fetch('/fixture/show-column',{method:'POST'});
+            const button=document.createElement('button');
+            button.setAttribute('aria-label','More actions for EMR');
+            document.body.append(button);
+          };
+        </script>`);
+      if (pathname === '/jira/core/projects/TEST/settings/fields') return html(`
+        <h1>Fields</h1><button onclick="this.nextElementSibling.hidden=false">Add field</button>
+        ${created ? `<button aria-label="Actions for field ${field.name}" onclick="document.getElementById('edit-menu').hidden=false"></button>
+        <button hidden id="edit-menu" role="menuitem" onclick="document.getElementById('rename').hidden=false">Edit field</button>
+        <section hidden id="rename"><label>Name<input id="rename-name" value="${field.name}"></label><button id="rename-save">Save changes</button></section>` : ''}
+        <button hidden onclick="document.getElementById('create').hidden=false">Create a new field</button>
+        <section hidden id="create"><label>Name<input id="name"></label>
+          <label>Field type<input id="type" role="combobox" oninput="document.getElementById('option').hidden=false"></label>
+          <div hidden role="option" id="option" onclick="document.getElementById('type').value='Labels'">Labels</div>
+          <button id="save">Create field</button>
+        </section><script>
+          const rename = document.getElementById('rename-save');
+          if(rename) rename.onclick=async()=>{
+            const name=document.getElementById('rename-name').value;
+            await fetch('/fixture/rename',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name})});
+            document.querySelector('[aria-label^="Actions for field "]').setAttribute('aria-label','Actions for field '+name);
+          };
+          document.getElementById('save').onclick = async () => {
+            await fetch('/fixture/create',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
+              name:document.getElementById('name').value,type:document.getElementById('type').value
+            })});
+            const button=document.createElement('button');
+            button.setAttribute('aria-label','Actions for field Statement of work');
+            document.body.append(button);
+          };
+        </script>`);
+      if (pathname === '/jira/core/projects/TEST/settings/issuetypes/10') return html(`
+        <h1>Task</h1><div style="display:flex;gap:40px">
+          <section data-rfd-droppable-id="context" style="width:260px">
+            <div data-rfd-drag-handle-draggable-id="assignee" style="padding:30px">
+              <button aria-label="Assignee - Open field configuration">Assignee</button>
+            </div>
+            ${onLayout ? `<div id="placed"><button aria-label="${field.name} - Open field configuration">${field.name}</button>
+              <button aria-label="More actions for ${field.name}" onclick="document.getElementById('remove').hidden=false">Actions</button>
+              <button hidden id="remove" aria-label="Remove ${field.name} from the current section">Remove field</button></div>` : ''}
+          </section>
+          <div data-rbd-drag-handle-draggable-id="local" data-rbd-draggable-id="local" draggable="true" style="padding:20px">
+            <span id="source">Statement of work</span>
+          </div>
+        </div><button disabled id="save">Save changes</button><script>
+          let dragging = false;
+          let savePath='/fixture/place';
+          const save=document.getElementById('save');
+          const remove=document.getElementById('remove');
+          if(remove) remove.onclick=()=>{
+            document.getElementById('placed').remove();
+            savePath='/fixture/detach';
+            save.disabled=false;
+          };
+          document.getElementById('source').parentElement.addEventListener('dragstart',event=> dragging=!!event.dataTransfer);
+          document.querySelector('section').addEventListener('dragover',event=>event.preventDefault());
+          document.querySelector('section').addEventListener('drop',event=>{
+            if(!dragging || !event.dataTransfer)return;
+            const node=document.createElement('button');
+            node.setAttribute('aria-label','Statement of work - Open field configuration');
+            document.querySelector('section').append(node);
+            save.disabled=false;
+          });
+          save.onclick=async()=>{await fetch(savePath,{method:'POST'});save.disabled=true};
+        </script>`);
+      return json(route, {}, 404);
+    });
+    const tab = await browser.newPage();
+    await tab.goto(jira + '/jira/projects');
+    const ui = await browser.newPage();
+    await ui.goto(uiUrl + '/sidepanel.html');
+    await ui.getByRole('button',{name:'Jira',exact:true}).click();
+    await ui.getByRole('button',{name:'Connect tab'}).click();
+    await expect(ui.getByText('Test user',{exact:true})).toBeVisible();
+    const args = {projectKey:'TEST',issueTypeId:'10',name:field.name,fieldType:'labels'};
+    async function tool(name: string, input: object = args) {
+      await ui.getByLabel('Tool',{exact:true}).selectOption(name);
+      await ui.getByLabel('Inputs as JSON').fill(JSON.stringify(input));
+      await ui.getByRole('button',{name:'Run tool',exact:true}).click();
+    }
+    await tool('jira_preview_local_field',{...args,verifyIssue:'TEST-7'});
+    await expect(ui.getByLabel('Tool result')).toContainText('"create": true');
+    await expect(ui.getByLabel('Tool result')).toContainText('"editable": false');
+    expect(created).toBe(0);
+    await tool('jira_setup_local_field',{...args,verifyIssue:'TEST-7'});
+    await expect(ui.getByLabel('Tool result')).toContainText('"verified": true', {timeout:20_000});
+    await expect(ui.getByLabel('Tool result')).toContainText('"editable": true');
+    expect([created,placements]).toEqual([1,1]);
+    await tool('jira_setup_local_field');
+    await expect(ui.getByLabel('Tool result')).toContainText('"create": false');
+    expect([created,placements]).toEqual([1,1]);
+    editable = false;
+    await tool('jira_setup_local_field',{...args,verifyIssue:'TEST-7',reattach:true});
+    await expect(ui.getByLabel('Tool result')).toContainText('"editable": true', {timeout:20_000});
+    expect([created,placements]).toEqual([1,2]);
+    const rename = {...args,expectedName:field.name,name:'EMR',fieldId:field.id};
+    await tool('jira_rename_local_field', {...rename,expectedName:'Wrong field'});
+    await expect(ui.getByRole('alert')).toContainText('Review it before renaming');
+    await tool('jira_rename_local_field', rename);
+    await expect(ui.getByLabel('Tool result')).toContainText('"name": "EMR"');
+    expect(field.name).toBe('EMR');
+    expect([created,placements]).toEqual([1,2]);
+    editable = false;
+    const column = {projectKey:'TEST',fieldId:field.id,expectedName:'EMR',verifyIssue:'TEST-7'};
+    await tool('jira_show_local_field_column',{...column,expectedName:'Wrong field'});
+    await expect(ui.getByRole('alert')).toContainText('owned by the selected project');
+    expect(columnSelections).toBe(0);
+    await tool('jira_show_local_field_column',column);
+    await expect(ui.getByLabel('Tool result')).toContainText('"columnVisible": true');
+    await expect(ui.getByLabel('Tool result')).toContainText('"editable": false');
+    expect(columnSelections).toBe(1);
+  } finally {await close();}
+});
+
+test('EMR migration copies a verified value before removing a selected legacy label', async () => {
+  const jira = 'https://jira-fixture.atlassian.net';
+  const {browser, close, uiUrl} = await openExtension(jira);
+  const fieldId = 'customfield_901';
+  const record = {id:'2001',key:'TEST-1',fields:{summary:'Work item',project:{id:'100'},issuetype:{id:'10'},
+    labels:['old-mois','keep'],[fieldId]:['Existing']}};
+  const calls: string[] = [];
+  let allowFieldUpdate = false;
+  try {
+    const tab = await browser.newPage();
+    await tab.route(jira + '/**', async route => {
+      const url = new URL(route.request().url());
+      if (url.pathname === '/jira/projects') return route.fulfill({contentType:'text/html',body:'<title>Jira fixture</title>'});
+      if (url.pathname === '/rest/api/3/myself') return json(route,{accountId:'user',displayName:'Test user'});
+      if (url.pathname === '/rest/api/3/project/TEST') return json(route,{id:'100',key:'TEST',issueTypes:[{id:'10'}]});
+      if (url.pathname === '/rest/api/3/field') return json(route,[{id:fieldId,name:'EMR',scope:{type:'PROJECT',project:{id:'100'}},
+        schema:{custom:'com.atlassian.jira.plugin.system.customfieldtypes:labels'}}]);
+      if (url.pathname === '/rest/api/3/search/jql') {
+        expect(route.request().postDataJSON()).toMatchObject({jql:'project = 100 AND issuetype = 10 AND labels in ("old-mois") ORDER BY key'});
+        return json(route,{issues:[record]});
+      }
+      if (url.pathname === '/rest/api/3/issue/2001') {
+        if (route.request().method() !== 'PUT') return json(route,record);
+        expect(url.searchParams.get('notifyUsers')).toBe('false');
+        const {update} = route.request().postDataJSON();
+        if (update[fieldId]) {
+          calls.push('copy');
+          expect(update[fieldId]).toEqual([{add:'MOIS'}]);
+          if (!allowFieldUpdate) return json(route,{errorMessages:['Field is read only']},400);
+          record.fields[fieldId].push('MOIS');
+        } else {
+          calls.push('remove');
+          expect(update.labels).toEqual([{remove:'old-mois'}]);
+          expect(record.fields[fieldId]).toEqual(['Existing','MOIS']);
+          record.fields.labels = record.fields.labels.filter(label=>label!=='old-mois');
+        }
+        return blank(route);
+      }
+      return json(route,{},404);
+    });
+    await tab.goto(jira + '/jira/projects');
+    const ui = await browser.newPage();
+    await ui.goto(uiUrl + '/sidepanel.html');
+    await ui.getByRole('button',{name:'Jira',exact:true}).click();
+    await ui.getByRole('button',{name:'Connect tab'}).click();
+    await expect(ui.getByText('Test user',{exact:true})).toBeVisible();
+    const args = {projectKey:'TEST',issueTypeId:'10',fieldId,mapping:[{label:'old-mois',emr:'MOIS'}]};
+    async function tool(name: string, input: object) {
+      await ui.getByLabel('Tool',{exact:true}).selectOption(name);
+      await ui.getByLabel('Inputs as JSON').fill(JSON.stringify(input));
+      await ui.getByRole('button',{name:'Run tool',exact:true}).click();
+    }
+    await tool('jira_preview_emr_label_migration',args);
+    await expect(ui.getByLabel('Tool result')).toContainText('"issueId": "2001"');
+    expect(calls).toEqual([]);
+    const selected = {...args,origin:jira,projectId:'100',rows:[{issue:'TEST-1',issueId:'2001',expectedLabels:['old-mois','keep']}]};
+    await tool('jira_apply_emr_label_migration',{...selected,rows:[{...selected.rows[0],expectedLabels:['old-mois']}]});
+    await expect(ui.getByLabel('Tool result')).toContainText('The issue labels changed');
+    expect(calls).toEqual([]);
+    await tool('jira_apply_emr_label_migration',selected);
+    await expect(ui.getByLabel('Tool result')).toContainText('Field is read only');
+    expect(calls).toEqual(['copy']);
+    expect(record.fields.labels).toEqual(['old-mois','keep']);
+    allowFieldUpdate = true;
+    await tool('jira_apply_emr_label_migration',selected);
+    await expect(ui.getByLabel('Tool result')).toContainText('"outcome": "verified"');
+    expect(calls).toEqual(['copy','copy','remove']);
+    expect(record.fields.labels).toEqual(['keep']);
+    await tool('jira_apply_emr_label_migration',selected);
+    await expect(ui.getByLabel('Tool result')).toContainText('"outcome": "already moved"');
+    expect(calls).toEqual(['copy','copy','remove']);
+  } finally {await close();}
+});
+
+test('category removal requires zero live matches and the reviewed option identity', async () => {
+  const jira = 'https://jira-fixture.atlassian.net';
+  const {browser, close, uiUrl} = await openExtension(jira);
+  let used = true;
+  let deleted = false;
+  try {
+    await browser.route(jira + '/**', route => {
+      const url = new URL(route.request().url());
+      const html = (body: string) => route.fulfill({contentType:'text/html',body:`<!doctype html><title>Fixture</title>${body}`});
+      if (url.pathname === '/jira/projects') return html('<h1>Test Jira</h1>');
+      if (url.pathname === '/rest/api/3/myself') return json(route,{accountId:'user',displayName:'Test user'});
+      if (url.pathname === '/rest/api/3/project/TEST') return json(route,{id:'100',key:'TEST',projectTypeKey:'business',issueTypes:[{id:'10'}]});
+      if (url.pathname === '/rest/api/3/issue/createmeta/TEST/issuetypes/10') return json(route,{total:1,fields:[{
+        fieldId:'customfield_345',schema:{custom:'com.atlassian.jira.plugin.system.customfieldtypes:jwm-category'},
+        allowedValues:deleted?[{id:'91',value:'Keep'}]:[{id:'90',value:'Empty'},{id:'91',value:'Keep'}],
+      }]});
+      if (url.pathname === '/rest/api/3/search/jql') {
+        expect(url.searchParams.get('jql')).toBe('project = 100 AND cf[345] = "Empty"');
+        return json(route,{issues:used?[{key:'TEST-1'}]:[]});
+      }
+      if (url.pathname === '/fixture/delete-category') {
+        deleted = true;
+        return blank(route);
+      }
+      if (url.pathname === '/jira/core/projects/TEST/list') return html(`
+        <button aria-label="More actions for Category" onclick="edit.hidden=false"></button>
+        <button role="menuitem" id="edit" hidden onclick="panel.hidden=false">Edit field</button>
+        <section id="panel" hidden><h2>Edit field</h2><div id="empty">
+          <input aria-label="Option 1" value="Empty"><button aria-label="Remove option" onclick="prompt.hidden=false"></button>
+        </div><div><input aria-label="Option 2" value="Keep"><button aria-label="Remove option"></button></div></section>
+        <div role="dialog" id="confirm" hidden><p>You are about to permanently delete this option.</p><button id="delete">Delete</button></div>
+        <script>
+          const prompt=document.getElementById('confirm');
+          document.getElementById('delete').onclick=async()=>{
+            await fetch('/fixture/delete-category',{method:'POST'});
+            document.getElementById('empty').remove();
+            prompt.hidden=true;
+          };
+        </script>`);
+      return json(route,{},404);
+    });
+    const tab = await browser.newPage();
+    await tab.goto(jira + '/jira/projects');
+    const ui = await browser.newPage();
+    await ui.goto(uiUrl + '/sidepanel.html');
+    await ui.getByRole('button',{name:'Jira',exact:true}).click();
+    await ui.getByRole('button',{name:'Connect tab'}).click();
+    await expect(ui.getByText('Test user',{exact:true})).toBeVisible();
+    await ui.getByLabel('Tool',{exact:true}).selectOption('jira_delete_unused_category');
+    const args = {projectKey:'TEST',issueTypeId:'10',optionId:'90',name:'Empty',confirm:true};
+    async function remove(input: object) {
+      await ui.getByLabel('Inputs as JSON').fill(JSON.stringify(input));
+      await ui.getByRole('button',{name:'Run destructive action'}).click();
+    }
+    await remove({...args,optionId:'91'});
+    await expect(ui.getByRole('alert')).toContainText('The Category option changed');
+    await remove(args);
+    await expect(ui.getByRole('alert')).toContainText('zero active work items');
+    expect(deleted).toBe(false);
+    used = false;
+    await remove(args);
+    await expect(ui.getByLabel('Tool result')).toContainText('"verified": true');
+    expect(deleted).toBe(true);
+  } finally {await close();}
 });

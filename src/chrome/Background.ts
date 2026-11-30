@@ -6,6 +6,7 @@ import { applyRepair, previewRepair } from './LinkRepairActivity';
 import { cancelAudit, startAudit } from './AuditActivity';
 import { clearScriptActivity, runScript } from './ScriptActivity';
 import { stageEditorFile, uploadInConfluenceDocument } from './AttachmentUpload';
+import { deleteUnusedJiraCategory, setupJiraLocalField, showJiraLocalFieldColumn } from './JiraLocalField';
 import { httpsUrl, makeSite, matchesSite, siteLink } from '../services/sites';
 
 const BINDING = 'confluence-binding';
@@ -69,6 +70,17 @@ async function runOnTab(binding: ToolBinding, call: ToolCall): Promise<Reply> {
   const tab = await chrome.tabs.get(binding.tabId).catch(() => undefined);
   if (!tab?.url || !matchesSite(tab.url, binding.site) || (tab.pendingUrl && !matchesSite(tab.pendingUrl, binding.site))) {
     return { ok: false, error: 'The selected tab changed or closed. Connect it again.' };
+  }
+  if (call.name === 'jira_preview_local_field' || call.name === 'jira_setup_local_field' || call.name === 'jira_rename_local_field'
+    || call.name === 'jira_delete_unused_category' || call.name === 'jira_show_local_field_column') {
+    try {
+      const run = (input: ToolCall) => runOnTab(binding, input);
+      if (call.name === 'jira_delete_unused_category') return await deleteUnusedJiraCategory(binding, call, run);
+      if (call.name === 'jira_show_local_field_column') return await showJiraLocalFieldColumn(binding, call, run);
+      return await setupJiraLocalField(binding, call, run);
+    } catch (error) {
+      return {ok: false, error: error instanceof Error ? error.message : String(error)};
+    }
   }
   try {
     if (call.name === 'upload_attachment') {

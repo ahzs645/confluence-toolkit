@@ -24,6 +24,14 @@ function field(label: string, value: unknown) {
   return text ? label + ': ' + text : '';
 }
 
+function decodeNote(text: string | null | undefined) {
+  return text?.replace(/&(?:nbsp|#(\d{1,7})|#x([\da-f]{1,6}));/gi, (reference, decimal?: string, hex?: string) => {
+    const point = decimal ? Number(decimal) : hex ? Number.parseInt(hex, 16) : 160;
+    if (point < 32 || point > 0x10ffff || (point >= 0xd800 && point <= 0xdfff)) return reference;
+    return String.fromCodePoint(point);
+  });
+}
+
 function changes(event: Record<string, unknown>, file: PlannerFile) {
   const details = object(event.details);
   const editFields = object(details.fields);
@@ -53,7 +61,8 @@ function changes(event: Record<string, unknown>, file: PlannerFile) {
   return [...rendered, readable(other)].filter(Boolean).join('; ');
 }
 
-export function plannerSections(file: PlannerFile, task: Card, options: PlannerImportOptions = {}, layout: 'current' | 'previous' | 'original' = 'current') {
+export function plannerSections(file: PlannerFile, task: Card, options: PlannerImportOptions = {},
+  layout: 'current' | 'previous' | 'original' = 'current', preserveNoteEntities = false) {
   const sections: Section[] = [];
   function add(heading: string, ...lines: (string | null | undefined)[]) {
     const content = lines.filter((line): line is string => Boolean(line?.trim()));
@@ -65,7 +74,8 @@ export function plannerSections(file: PlannerFile, task: Card, options: PlannerI
     isMilestone, isCritical, predecessors, goals, conversationReferences, ...other } = task;
   const hours = (v: unknown) => file.source === 'planner-browser' && (typeof v === 'number' || (typeof v === 'string' && /^\d+(?:\.\d+)?$/.test(v)))
     ? (Number(v) / 3600).toLocaleString('en-US', {maximumFractionDigits: 4}) + ' hours' : v;
-  add('Notes', description, notes !== description ? notes : '', !description && !notes ? readable(notesHtml) : '');
+  const noteLines = [description, notes !== description ? notes : '', !description && !notes ? readable(notesHtml) : ''];
+  add('Notes', ...(preserveNoteEntities ? noteLines : noteLines.map(decodeNote)));
   const showProgress = layout !== 'current' || options.progressText;
   const progress = field('Progress', percentComplete == null ? '' : percentComplete + '%');
   if (layout === 'original') {

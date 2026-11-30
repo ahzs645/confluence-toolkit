@@ -1,11 +1,12 @@
 import { useMemo, useRef, useState } from 'react';
+import { PlannerBoardPanel } from './PlannerBoardPanel';
 import type { Binding } from '../../models/messages';
 import { request } from '../../services/ExtensionCommunicationService';
 import { existingIssues, importPlanner, isPlannerHeading, plannerBuckets } from '../../services/PlannerJiraImport';
 import { jiraCsv, jiraRows, plannerCsv, plannerFile, type PlannerFile } from '../../services/PlannerTransfer';
 
-function download(name: string, csv: string) {
-  const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+function download(name: string, contents: string, type = 'text/csv;charset=utf-8') {
+  const url = URL.createObjectURL(new Blob([contents], { type }));
   const link = document.createElement('a');
   link.href = url;
   link.download = name;
@@ -16,6 +17,7 @@ function download(name: string, csv: string) {
 export function PlannerPanel({ binding }: { binding?: Binding }) {
   const [plan, setPlan] = useState<PlannerFile>();
   const [template, setTemplate] = useState('');
+  const [boardRules, setBoardRules] = useState('');
   const [matchOnly, setMatchOnly] = useState(false);
   const [sourceText,setSourceText] = useState(false);
   const [progressText,setProgressText] = useState(false);
@@ -30,6 +32,7 @@ export function PlannerPanel({ binding }: { binding?: Binding }) {
   const [project, setProject] = useState('');
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
+  const [fullProject, setFullProject] = useState(false);
   const selection = useRef(0);
   const rows = useMemo(() => plan ? jiraRows(plan, template === '' ? undefined : Number(template), {history, effortText, sourceText, priorityText, progressText, scheduleText, conversationText}) : [], [plan, template, history, effortText, sourceText, priorityText, progressText, scheduleText, conversationText]);
   const parents = rows.filter(row => !row.parent).length;
@@ -85,6 +88,34 @@ export function PlannerPanel({ binding }: { binding?: Binding }) {
       const issues = candidates.filter(isPlannerHeading);
       if (issues.length) download(project + '-planner-headings.csv', plannerCsv(issues, binding.site.origin + binding.site.context));
       setMessage(issues.length ? `Exported ${issues.length} Jira headings.` : 'No imported Planner cards in this project.');
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : String(error));
+    } finally { setBusy(false); }
+  }
+
+  async function exportSync() {
+    if (!binding || binding.site.deployment !== 'cloud' || !/^[A-Z][A-Z0-9_]*$/.test(project)) return;
+    setBusy(true);
+    try {
+      const tasks: unknown[] = [];
+      const cursors = new Set<string>();
+      let source: unknown;
+      let nextPageToken: string | undefined;
+      do {
+        const result = await request<{source: unknown; tasks: unknown[]; nextPageToken?: string}>({
+          type:'tool', tool:'jira_export_planner_sync', input:{projectKey:project,nextPageToken,allProjectIssues:fullProject},
+          documentId:binding.documentId});
+        if (source && JSON.stringify(result.source) !== JSON.stringify(source)) throw new Error('The Jira source changed during export.');
+        source = result.source;
+        tasks.push(...result.tasks);
+        nextPageToken = result.nextPageToken;
+        if (nextPageToken && cursors.has(nextPageToken)) throw new Error('Jira repeated an export page.');
+        if (nextPageToken) cursors.add(nextPageToken);
+        setMessage(`Exported ${tasks.length} work items so far…`);
+      } while (nextPageToken);
+      if (!tasks.length) throw new Error('No Jira work matched this export.');
+      download(project + '-planner-sync.json', JSON.stringify({format:'jira-planner-sync/v1', source, tasks}, null, 2), 'application/json');
+      setMessage(`Exported ${tasks.length} work items for Planner Premium.`);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : String(error));
     } finally { setBusy(false); }
@@ -156,11 +187,17 @@ export function PlannerPanel({ binding }: { binding?: Binding }) {
         Map Work item ID, Parent, Work type, Summary, Description, Status and Labels. Map Start date and Due date to their Jira fields using yyyy-MM-dd.
         For later matching by the direct importer, enable Planner source details before downloading the CSV. Import the CSV once per destination.</p>
     </>}
-    <h2>Jira headings to Planner</h2>
-    <p>Download current summaries, workflow statuses and Jira links for imported Planner cards.
-      Review against existing Planner cards. Planner’s CSV import creates new cards.</p>
+    {plan && <PlannerBoardPanel key={selection.current + ':' + template + ':' + project}
+      plan={plan} template={template === '' ? undefined : Number(template)} binding={binding} project={project}
+      busy={busy} setBusy={setBusy} text={boardRules} setText={setBoardRules} />}
+    <h2>Jira to Planner</h2>
+    <p>Use the sync JSON to preview and update tracked tasks in a Planner Premium plan. Use CSV for a one-time headings import.</p>
     {binding ? <>
       <button disabled={busy || !/^[A-Z][A-Z0-9_]*$/.test(project)} onClick={() => void exportHeadings()}>{busy ? 'Reading headings…' : 'Download Planner CSV'}</button>
+      {binding.site.deployment === 'cloud' && <button disabled={busy || !/^[A-Z][A-Z0-9_]*$/.test(project)}
+        onClick={() => void exportSync()}>Download Planner sync JSON</button>}
+      {binding.site.deployment === 'cloud' && <label><input type="checkbox" checked={fullProject} disabled={busy}
+        onChange={event => setFullProject(event.target.checked)} /> Include all active project issues in the sync JSON</label>}
     </> : <p>Connect a signed-in tab under Jira to export headings.</p>}
     {message && <p role="status">{message}</p>}
   </section>;

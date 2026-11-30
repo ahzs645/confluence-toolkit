@@ -1,5 +1,7 @@
 # Operating the Planner to Jira transfer
 
+Use the [Planner-to-Jira runbook](planner-to-jira-runbook.md) to repeat the test-board transformation in a new project, including workflow, category and EMR changes.
+
 ## First-time setup
 
 1. Install Microsoft Planner Exporter from the [source repository](https://github.com/ahzs645/plannerpremium). Load the repository root as an unpacked Chrome extension. The exporter opens a fresh Premium plan tab in the signed-in profile. Collect histories there if you need the audit trail, then download **Jira Toolkit JSON**.
@@ -19,6 +21,25 @@
 | Card owners | An editable **Planner owners** People field allowing multiple users. The importer adds matched accounts and preserves existing members. A sole owner also fills an empty Assignee. A newly created shared card starts unassigned. Re-import preserves a primary chosen by the team. |
 | Notes, references and history | Notes appear in the description. Attachment URLs become web links. Card history, schedule, progress, priority, source identifiers and conversation references can be included in the description by option. Their default is off. |
 | Effort | Optional native estimates use total and remaining effort. Completed effort in Planner is an aggregate. The importer does not manufacture individual Jira worklogs from that aggregate. |
+
+## Transform an existing board
+
+In **Planner conversion**, load the original Planner export and enter the Jira Cloud project key. Open **Transform an existing Jira board**. Load or paste a rules JSON file, review the source matches and select **Preview Jira changes**. The preview reads the connected Jira project and matches existing work by its Planner source identity. Each row shows the proposed changes and whether Jira offers the requested workflow transition.
+
+```json
+{
+  "rules": [
+    { "match": { "bucket": "Blocked" }, "status": "Blocked", "category": null },
+    { "match": { "label": "Implementation" }, "category": "Implementation" },
+    { "match": { "bucket": "Templates" }, "review": "Decide whether to retire the source template." }
+  ]
+}
+```
+
+- Rules match Planner bucket, label or card title by case-insensitive exact text. A rule with multiple match fields requires all of them. Later matches can override an earlier status, category or action for the same label. Use `addLabels` and `removeLabels` arrays for Jira labels.
+- A category name assigns that option and creates it in a supported business space if needed. A null category clears the old bucket assignment only when the Jira category still has that bucket's name. The category rule also applies to matched checklist subtasks.
+- A review note puts the card in the manual review list. Jira workflow statuses must already exist and be reachable from the issue's current status. Create or edit workflow statuses in Jira's space settings.
+- Select the rows to apply. The extension skips issues whose reviewed fields changed and verifies completed updates by reading them back. Refresh the preview to reconcile a failed or partially completed row. Download the JSON report for current values, proposed changes and apply results.
 
 ## Verify and resume
 

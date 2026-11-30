@@ -1,0 +1,29 @@
+{
+  "rules": [
+    { "match": { "bucket": "Blocked (Anything with a Barrier)" }, "status": "Blocked", "category": null },
+    { "match": { "bucket": "Blocked" }, "status": "Blocked", "category": null },
+    { "match": { "bucket": "Blocked - anything with a barrier" }, "status": "Blocked", "category": null },
+    { "match": { "bucket": "For Review/Assessment" }, "status": "Review and Assessment", "category": null },
+    { "match": { "bucket": "For Review and Assessment" }, "status": "Review and Assessment", "category": null },
+    { "match": { "bucket": "Review and Assessment" }, "status": "Review and Assessment", "category": null },
+    { "match": { "bucket": "Backlog (Needs Assignment)" }, "category": null },
+    { "match": { "bucket": "Backlog - Needs Assignment" }, "category": null },
+    { "match": { "bucket": "Backlog Needs Assignment" }, "category": null },
+    { "match": { "bucket": "Up Next" }, "addLabels": ["up-next"], "category": null },
+    { "match": { "bucket": "Paused" }, "status": "Paused", "category": null },
+    { "match": { "label": "Implementation" }, "category": "Implementation" },
+    { "match": { "label": "Implementations" }, "category": "Implementation" },
+    { "match": { "label": "Operational" }, "category": "Operational" },
+    { "match": { "label": "Operations" }, "category": "Operational" },
+    { "match": { "bucket": "Meetings" }, "category": "Meetings" },
+    { "match": { "bucket": "Meeting" }, "category": "Meetings" },
+    { "match": { "bucket": "Paused - Zombie Bucket" }, "review": "Review the restart or dependency evidence and record the decision for this Planner card." },
+    { "match": { "bucket": "Zombie Bucket" }, "review": "Confirm Frozen with the work owner." },
+    { "match": { "bucket": "Zombie" }, "review": "Confirm Frozen with the work owner." },
+    { "match": { "bucket": "Zombies" }, "review": "Confirm Frozen with the work owner." },
+    { "match": { "bucket": "TEMPLATE - NO TOUCHY" }, "review": "Save and verify the reusable checklist before retiring the imported copy." },
+    { "match": { "bucket": "Template" }, "review": "Save and verify the reusable checklist before retiring the imported copy." },
+    { "match": { "bucket": "Templates" }, "review": "Save and verify the reusable checklist before retiring the imported copy." },
+    { "match": { "bucket": "Deleted" }, "review": "Find the surviving Jira issue and verify the duplicate before archiving." }
+  ]
+}

@@ -44,9 +44,27 @@ Example script:
 
 Use **Confluence tools** for page history, templates, content restrictions, space permissions, users, page analytics, comments, and attachments. Use **Jira** to connect a separate tab and work with JQL, issues, project metadata, comments, transitions, links, watchers, worklogs, boards, sprints, service desks, queues, requests, and SLAs. Tool availability depends on the product, deployment, permissions, and license.
 
+## Jira Cloud administration
+
+The **Jira** tool menu and the native MCP bridge expose the same commands for the signed-in Chrome connection.
+
+- Read a project workflow with `jira_get_project_workflow`. Pass its version, project ID and work type ID to `jira_preview_workflow_statuses`, then use `jira_add_workflow_statuses` with the reviewed input. The workflow must be editable and scoped to one work type in the selected project. The operation adds statuses with transitions from any status.
+- Use `jira_create_private_filter` to save a JQL query. The signed-in user's Jira filter sharing default must be **Private**.
+- Use `jira_search` with a `fields` list to return Jira estimates, logged time, planned due dates, and project-specific reporting fields in the same query. Find the `customfield_…` IDs with `jira_list_fields`.
+- Use `jira_archive_issue` to remove a work item and its subtasks from active Jira Cloud views. Supply the project key and the reviewed number of subtasks. Jira requires Premium or Enterprise and archive permission.
+- Read the site ID with `jira_get_cloud_id`. Use it and a project ID to find and inspect automation rules. `jira_create_automation_draft` takes a trigger and components from Jira Cloud rule JSON and saves the rule disabled. `jira_set_automation_state` checks the rule’s name and project when enabling or disabling it.
+- Use `jira_preview_local_field` to check a project-local field and `jira_setup_local_field` to create it and place it on a specific work type. These tools support Date, Labels, and Short text in team-managed business or software projects. Jira does not provide the same project-local creation and layout operations through its public REST API, so the extension uses Jira’s project settings in a temporary signed-in tab. It verifies the result using Jira’s field metadata.
+- Pass `verifyIssue` to check that Jira exposes the field for editing on a specific issue in the work type. `positionAfter` places the field after a named field in the layout. Set `reattach` alongside `verifyIssue` to repair an existing field whose issue-level edit check fails. The repair removes the field from the work type layout and places the same project field back on it.
+- Use `jira_inspect_local_field_layout` to compare the saved position, context, and visibility flags for a project-local field with its issue-level edit metadata.
+- Use `jira_show_local_field_column` with the project key, field ID, and exact field name to open a Jira business project List with that column visible. Jira can associate the field with work types when the column is added. Pass `verifyIssue` to check whether the issue itself allows editing the field. The tool leaves the List tab open and does not save a shared project view.
+- Use `jira_rename_local_field` to change a project-local field’s display name and retain its ID. `jira_delete_unused_category` checks the selected option and searches for active issues using it before removing it through Jira’s list settings.
+- Use `jira_remove_duplicate_category_label` when an issue already has a Category with the same name as a legacy label. Pass the project and issue IDs, the Category field and option IDs, and the exact label to remove.
+- Use `jira_remove_duplicate_status_label` after moving a label into a workflow status, such as the `paused` label into **Paused**. Pass the project, issue and destination status IDs and the exact label to remove.
+- Run `jira_preview_emr_label_migration` with a project key, work type ID, project-local Labels field ID and mappings such as `{"label":"old-mois","emr":"MOIS"}`. To apply, pass the same mapping, the preview’s origin and project ID, and up to ten rows containing `issue`, `issueId`, and `expectedLabels`. The tool adds missing EMR values, verifies them, and removes only the mapped source labels. Run a fresh preview for rows whose labels changed.
+
 ## Convert a Planner plan to Jira
 
-For destination setup, field mapping, verification and recovery, see the [Planner transfer handoff](docs/planner-transfer.md).
+Follow the [repeatable Planner-to-Jira runbook](docs/planner-to-jira-runbook.md) to rebuild a board from a fresh export. See the [Planner transfer handoff](docs/planner-transfer.md) for importer details and recovery.
 
 Open the Premium plan in your signed-in Chrome profile. In the Microsoft Planner Exporter popup, choose **Export plan for Jira**. The new plan tab shows the card and checklist totals when ready. Choose **Download Jira Toolkit JSON**. In **Planner conversion**, select that JSON file. The converter also accepts earlier **Download JSON** exports with fewer source fields. Review the card and subtask counts before downloading the Jira CSV. Optionally select a template card to supply missing checklist steps to cards labeled Implementation. The template itself is excluded when selected.
 

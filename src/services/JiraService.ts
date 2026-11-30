@@ -7,6 +7,18 @@ export function isJiraCall(call: ToolCall): call is JiraCall {
   return call.name.startsWith('jira_');
 }
 
+function requireCloud(cloud: boolean) {
+  if (!cloud) throw new Error('This tool requires Jira Cloud.');
+}
+
+function automationPath(cloudId: string) {
+  return '/gateway/api/automation/public/jira/' + cloudId + '/rest/v1';
+}
+
+export function automationProject(cloudId: string, projectId: string) {
+  return `ari:cloud:jira:${cloudId}:project/${projectId}`;
+}
+
 export function buildJiraRequest(call: JiraCall, cloud: boolean): Request {
   const api = cloud ? '/rest/api/3' : '/rest/api/2';
   const input = call.input;
@@ -20,8 +32,8 @@ export function buildJiraRequest(call: JiraCall, cloud: boolean): Request {
   const deskApi = '/rest/servicedeskapi';
   const desk = deskApi + '/servicedesk/' + ('serviceDeskId' in input ? input.serviceDeskId : '');
   const request = deskApi + '/request/' + ('issue' in input ? input.issue : '');
-  const paging = 'limit' in input ? { maxResults: input.limit, startAt: input.start } : {};
-  const deskPaging = 'limit' in input ? { limit: input.limit, start: input.start } : {};
+  const paging = 'limit' in input ? { maxResults: input.limit, startAt: 'start' in input ? input.start : undefined } : {};
+  const deskPaging = 'limit' in input ? { limit: input.limit, start: 'start' in input ? input.start : undefined } : {};
 
   function textBody(text: string) {
     return cloud ? { type: 'doc', version: 1, content: text.split(/\r?\n/).map(line => ({
@@ -48,8 +60,17 @@ export function buildJiraRequest(call: JiraCall, cloud: boolean): Request {
         ...(description === undefined ? {} : { description: textBody(description) }),
       } } };
     }
-    case 'jira_update_issue': return { path: issue, method: 'PUT', body: { ...sourceProperty, fields: call.input.fields } };
+    case 'jira_update_issue': return { path: issue, method: 'PUT',
+      query: { notifyUsers: call.input.notifyUsers === undefined ? undefined : String(call.input.notifyUsers) },
+      body: { ...sourceProperty, fields: call.input.fields } };
+    case 'jira_remove_duplicate_category_label':
+    case 'jira_remove_duplicate_status_label':
+      requireCloud(cloud);
+      return {path: issue, method: 'PUT', query: {notifyUsers: 'false'}, body: {update: {labels: [{remove: call.input.label}]}}};
     case 'jira_delete_issue': return { path: issue, method: 'DELETE' };
+    case 'jira_archive_issue':
+      requireCloud(cloud);
+      return { path: api + '/issue/archive', method: 'PUT', body: { issueIdsOrKeys: [call.input.issue] } };
     case 'jira_list_comments': return { path: issue + '/comment', query: paging };
     case 'jira_add_comment':
       return { path: issue + '/comment', method: 'POST', body: { body: textBody(call.input.text) } };
@@ -65,6 +86,80 @@ export function buildJiraRequest(call: JiraCall, cloud: boolean): Request {
       return cloud ? { path: api + '/project/search', query: { ...paging, query: call.input.query } } : { path: api + '/project' };
     case 'jira_get_project': return { path: project };
     case 'jira_project_issue_types': return { path: project + '/statuses' };
+    case 'jira_get_project_workflow':
+      requireCloud(cloud);
+      return { path: api + '/workflows', method: 'POST', body: {
+        projectAndIssueTypes: [{ projectId: call.input.projectId, issueTypeId: call.input.issueTypeId }],
+      } };
+    case 'jira_get_async_task':
+      requireCloud(cloud);
+      return { path: api + '/task/' + call.input.taskId };
+    case 'jira_list_my_filters':
+      requireCloud(cloud);
+      return { path: api + '/filter/my', query: { expand: 'sharePermissions,editPermissions' } };
+    case 'jira_get_filter':
+      requireCloud(cloud);
+      return { path: api + '/filter/' + call.input.filterId, query: { expand: 'sharePermissions,editPermissions' } };
+    case 'jira_create_private_filter': {
+      requireCloud(cloud);
+      const { name, jql, description, favourite } = call.input;
+      return { path: api + '/filter', method: 'POST', query: { overrideSharePermissions: 'true', expand: 'sharePermissions,editPermissions' },
+        body: { name, jql, description, favourite, sharePermissions: [], editPermissions: [] } };
+    }
+    case 'jira_update_private_filter':
+      requireCloud(cloud);
+      return { path: api + '/filter/' + call.input.filterId, method: 'PUT', body: { jql: call.input.jql } };
+    case 'jira_list_work_type_fields':
+      requireCloud(cloud);
+      return { path: api + '/projects/fields', query: {...paging, projectId: call.input.projectId, workTypeId: call.input.issueTypeId} };
+    case 'jira_associate_local_field': {
+      requireCloud(cloud);
+      const projectId = Number(call.input.projectId);
+      if (!Number.isSafeInteger(projectId)) throw new Error('Use a valid numeric Jira project ID.');
+      return { path: api + '/field/association', method: 'PUT', body: {
+        associationContexts: [{identifier: projectId, type: 'PROJECT_ID'}],
+        fields: [{identifier: call.input.fieldId, type: 'FIELD_ID'}],
+      } };
+    }
+    case 'jira_get_cloud_id':
+      requireCloud(cloud);
+      return { path: '/_edge/tenant_info' };
+    case 'jira_search_automation': {
+      requireCloud(cloud);
+      const {cloudId, projectId, limit, cursor} = call.input;
+      return { path: automationPath(cloudId) + '/rule/summary', method: 'POST', body: {
+        scope: automationProject(cloudId, projectId), limit, cursor,
+      } };
+    }
+    case 'jira_get_automation_rule':
+      requireCloud(cloud);
+      return { path: automationPath(call.input.cloudId) + '/rule/' + call.input.ruleId, query: { redactSensitiveFields: 'true' } };
+    case 'jira_create_automation_draft': {
+      requireCloud(cloud);
+      const {cloudId, projectId, name, description, trigger, components} = call.input;
+      return { path: automationPath(cloudId) + '/rule', method: 'POST', body: { rule: {
+        name, description, trigger, components, state: 'DISABLED', writeAccessType: 'OWNER_ONLY',
+        canOtherRuleTrigger: false, notifyOnError: 'FIRSTERROR', collaborators: [], labels: [],
+        ruleScopeARIs: [automationProject(cloudId, projectId)],
+      } } };
+    }
+    case 'jira_set_automation_state':
+      requireCloud(cloud);
+      return { path: automationPath(call.input.cloudId) + '/rule/' + call.input.ruleId + '/state', method: 'PUT',
+        body: { value: call.input.state } };
+    case 'jira_preview_local_field':
+    case 'jira_export_planner_sync':
+    case 'jira_inspect_local_field_layout':
+    case 'jira_setup_local_field':
+    case 'jira_show_local_field_column':
+    case 'jira_rename_local_field':
+    case 'jira_delete_unused_category':
+    case 'jira_preview_emr_label_migration':
+    case 'jira_apply_emr_label_migration':
+      throw new Error('Project-local field setup requires the signed-in Jira settings tab.');
+    case 'jira_preview_workflow_statuses':
+    case 'jira_add_workflow_statuses':
+      throw new Error('Workflow changes require Jira project and workflow validation.');
     case 'jira_project_versions': return { path: project + '/versions' };
     case 'jira_project_components': return { path: project + '/components' };
     case 'jira_create_version':

@@ -6,11 +6,11 @@ import { jiraRows, labelText, legacyPlannerDescription, type PlannerFile, type R
 import { assignmentEmails, importPlannerOwners, ownersField, plannerOwners } from './PlannerAssignee';
 import { nativePlannerFields, type EditFields } from './PlannerTaskFields';
 
-type Issue = { key: string; properties?: {plannerSource?:string}; fields: { project: { key: string }; summary: string; labels: string[];
+export type PlannerJiraIssue = { key: string; properties?: {plannerSource?:string}; fields: { project: { key: string }; summary: string; labels: string[];
   assignee?: { accountId?:string; name?:string; displayName?:string }; parent?: { key: string }; status: { name: string }; description?: unknown; duedate?: string;
   issuetype: { id: string; subtask: boolean }; [field: string]: unknown } };
 type Checkpoint = { key?: string; pending?: boolean; complete?: boolean };
-type Tool = <T>(name: string, input: Record<string, unknown>) => Promise<T>;
+export type PlannerJiraTool = <T>(name: string, input: Record<string, unknown>) => Promise<T>;
 
 function textOf(value: unknown): string {
   if (typeof value === 'string') return value;
@@ -61,8 +61,10 @@ function generatedLayout(saved: unknown, file: PlannerFile, card: PlannerFile['t
   const savedText = plain === undefined ? undefined : normalize(plain);
   if (savedText === normalize(legacyPlannerDescription(file,card))) return true;
   const matches = (options:PlannerImportOptions, layout: 'current'|'previous'|'original' = 'current') => {
-    const sections = plannerSections(file,card,options,layout);
-    return savedText === normalize(sectionsText(sections)) || (cloud && sameLayout(saved,sectionsDocument(sections)));
+    return [false, true].some(preserveNoteEntities => {
+      const sections = plannerSections(file,card,options,layout,preserveNoteEntities);
+      return savedText === normalize(sectionsText(sections)) || (cloud && sameLayout(saved,sectionsDocument(sections)));
+    });
   };
   // Infer the optional lines, then compare the entire document before replacing it.
   const sections = new Map<string,string[]>();
@@ -102,12 +104,17 @@ async function fingerprint(parts: string[]) {
   return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
 }
 
-export async function existingIssues(run: Tool, project: string, cloud: boolean) {
-  const issues: Issue[] = [];
+export async function plannerSourceMarker(planId: string, row: Row) {
+  return 'planner-src-' + await fingerprint([planId, row.cardId!, row.parent ? (row.templateItem ? 'template' : 'item') : 'card',
+    row.parent ? row.itemId || row.title.trim() : '']);
+}
+
+export async function existingIssues(run: PlannerJiraTool, project: string, cloud: boolean) {
+  const issues: PlannerJiraIssue[] = [];
   let token: string | undefined;
   const seen = new Set<string>();
   for (;;) {
-    const result: { issues: Issue[]; nextPageToken?: string; total?: number } = await run('jira_search', {
+    const result: { issues: PlannerJiraIssue[]; nextPageToken?: string; total?: number } = await run('jira_search', {
       jql: `project = "${project}" ORDER BY key`,
       fields: ['summary','status','issuetype','parent','project','labels','description'],
       plannerProperties:cloud, limit: 25, start: issues.length, nextPageToken: token,
@@ -116,7 +123,7 @@ export async function existingIssues(run: Tool, project: string, cloud: boolean)
       // Data Center exposes entity properties on the individual issue read.
       for (const issue of result.issues) {
         if (!issue.properties?.plannerSource) {
-          const details = await run<Issue>('jira_get_issue',{issue:issue.key,plannerProperties:true,identityOnly:true});
+          const details = await run<PlannerJiraIssue>('jira_get_issue',{issue:issue.key,plannerProperties:true,identityOnly:true});
           issue.properties = details.properties;
         }
       }
@@ -133,7 +140,7 @@ export async function existingIssues(run: Tool, project: string, cloud: boolean)
   }
 }
 
-function sameSource(issue: Issue, row: Row, marker: string, parent?: string) {
+export function samePlannerSource(issue: PlannerJiraIssue, row: Row, marker: string, parent?: string) {
   if ((issue.fields.parent?.key ?? undefined) !== parent) return false;
   if (issue.properties?.plannerSource) return issue.properties.plannerSource === marker;
   if (issue.fields.labels.includes(marker)) return true;
@@ -144,7 +151,7 @@ function sameSource(issue: Issue, row: Row, marker: string, parent?: string) {
   return Boolean((row.templateItem || !row.itemId) && issue.fields.summary === row.title.trim().slice(0,255));
 }
 
-export function isPlannerHeading(issue: Issue) {
+export function isPlannerHeading(issue: PlannerJiraIssue) {
   if (issue.fields.issuetype.subtask) return false;
   return Boolean(issue.properties?.plannerSource || issue.fields.labels.includes('planner-card') ||
     /^Planner card ID: .+$/m.test(textOf(issue.fields.description)));
@@ -171,18 +178,18 @@ export function plannerBuckets(file: PlannerFile) {
 type CategoryOption = {id: string; value: string; disabled?: boolean};
 type CategoryField = {fieldId: string; schema?: {custom?: string}; allowedValues?: CategoryOption[]};
 
-async function projectCategoryField(run: Tool, projectKey: string, issueTypeId: string) {
+export async function projectCategoryField(run: PlannerJiraTool, projectKey: string, issueTypeId: string) {
   let start = 0;
   while (true) {
     const page = await run<{fields: CategoryField[]; total: number}>('jira_get_create_fields', {projectKey, issueTypeId, start, limit:50});
     const field = page.fields.find(f => f.schema?.custom === 'com.atlassian.jira.plugin.system.customfieldtypes:jwm-category');
     if (field) return field;
     start += page.fields.length;
-    if (!page.fields.length || start >= page.total) throw new Error('This work type has no Jira business-space Category field. Disable bucket import or choose another destination.');
+    if (!page.fields.length || start >= page.total) throw new Error('This work type has no Jira business-space Category field.');
   }
 }
 
-async function projectPriorities(run: Tool, projectKey: string, issueTypeId: string) {
+async function projectPriorities(run: PlannerJiraTool, projectKey: string, issueTypeId: string) {
   let start = 0;
   for (;;) {
     const page = await run<{fields:{fieldId:string;allowedValues?:{name:string}[]}[];total:number}>(
@@ -194,20 +201,23 @@ async function projectPriorities(run: Tool, projectKey: string, issueTypeId: str
   }
 }
 
-async function prepareBuckets(run: Tool, projectKey: string, projectId: string, issueTypeId: string, file: PlannerFile) {
+export async function createPlannerCategory(run: PlannerJiraTool, projectId: string, issueTypeId: string, name: string) {
+  const response = await run<{data?: {createJwmCategory?: {success:boolean; errors?:{message:string}[];
+    category?: {option: {optionId:string;value:string}}}}; errors?:{message:string}[]}>(
+      'jira_create_category', {projectId, issueTypeId, value:name});
+  const result = response.data?.createJwmCategory;
+  if (!result?.success || !result.category?.option.optionId || result.category.option.value !== name) {
+    throw new Error('Jira could not create category "' + name + '". ' +
+      (result?.errors?.[0]?.message || response.errors?.[0]?.message || 'Check category permissions.'));
+  }
+  return result.category.option.optionId;
+}
+
+async function prepareBuckets(run: PlannerJiraTool, projectKey: string, projectId: string, issueTypeId: string, file: PlannerFile) {
   const field = await projectCategoryField(run, projectKey, issueTypeId);
   const options = new Map((field.allowedValues || []).filter(o => !o.disabled).map(o => [o.value, o.id]));
   for (const name of plannerBuckets(file)) {
-    if (options.has(name)) continue;
-    const response = await run<{data?: {createJwmCategory?: {success:boolean; errors?:{message:string}[];
-      category?: {option: {optionId:string;value:string}}}}; errors?:{message:string}[]}>(
-        'jira_create_category', {projectId, issueTypeId, value:name});
-    const result = response.data?.createJwmCategory;
-    if (!result?.success || !result.category?.option.optionId || result.category.option.value!==name) {
-      throw new Error('Jira could not create category "' + name + '". ' +
-        (result?.errors?.[0]?.message || response.errors?.[0]?.message || 'Check category permissions.'));
-    }
-    options.set(name, result.category.option.optionId);
+    if (!options.has(name)) options.set(name, await createPlannerCategory(run,projectId,issueTypeId,name));
   }
   return {fieldId:field.fieldId, options};
 }
@@ -217,7 +227,7 @@ export async function importPlanner(binding: Binding, project: string, file: Pla
   if (!/^[A-Z][A-Z0-9_]*$/.test(project) || !file.plan.id) throw new Error('Select a project and a Planner export with a plan ID.');
   const rows = jiraRows(file, template, options);
   if (!rows.length || rows.some(r => !r.cardId)) throw new Error('Direct import requires stable Planner card IDs. Use the browser export.');
-  const run: Tool = (tool, input) => request({type:'tool', tool, input, documentId:binding.documentId});
+  const run: PlannerJiraTool = (tool, input) => request({type:'tool', tool, input, documentId:binding.documentId});
   const scope = [binding.site.origin + binding.site.context, project, file.plan.id];
   return navigator.locks.request('planner-jira-' + JSON.stringify(scope.slice(0,2)), async () => {
     const target = await run<{id:string;key:string; issueTypes: {id:string;name:string;subtask:boolean}[]}>('jira_get_project',{projectKey:project});
@@ -230,8 +240,7 @@ export async function importPlanner(binding: Binding, project: string, file: Pla
     const ownerCache = new Map<string,string[]>();
     const emailsByCard = assignmentEmails(file);
     const cards = new Map(file.tasks.map(t=>[t.id,t]));
-    const markers = await Promise.all(rows.map(r=>fingerprint([file.plan.id!, r.cardId!, r.parent ? (r.templateItem?'template':'item'):'card',
-      r.parent ? r.itemId || r.title.trim() : ''])));
+    const markers = await Promise.all(rows.map(row => plannerSourceMarker(file.plan.id!, row)));
     if (new Set(markers).size!==rows.length) throw new Error('The export contains duplicate source identities. Resolve them before importing.');
     const categories = copyBuckets ? await prepareBuckets(run,project,target.id,taskType.id,file) : undefined;
     if (categories && childType && rows.some(r => r.parent)) {
@@ -242,7 +251,7 @@ export async function importPlanner(binding: Binding, project: string, file: Pla
     let priorityNames: string[] | undefined;
     const warnings = new Set<string>();
     for (const [index,row] of rows.entries()) {
-      const marker = 'planner-src-' + markers[index];
+      const marker = markers[index];
       const storageKey = JSON.stringify([...scope,marker]);
       const save = (state: Checkpoint) => chrome.storage.local.set({[storageKey]:state});
       const state: Checkpoint = (await chrome.storage.local.get(storageKey))[storageKey] || {};
@@ -250,7 +259,7 @@ export async function importPlanner(binding: Binding, project: string, file: Pla
       const type = row.parent ? childType! : taskType;
       const title = row.title.trim().slice(0,255);
       progress(`Importing ${index+1} of ${rows.length} · ${title}`);
-      const matches = candidates.filter(i=>sameSource(i,row,marker,parent));
+      const matches = candidates.filter(i=>samePlannerSource(i,row,marker,parent));
       if (matches.length>1 || (state.key && matches.some(i=>i.key!==state.key))) throw new Error('Ambiguous Jira matches for '+title+'. Resolve them before retrying.');
       let key = state.key || matches[0]?.key;
       if (!key && matchOnly) throw new Error('No existing Jira match for '+title+'. Match-only mode cannot create work items.');
@@ -281,7 +290,7 @@ export async function importPlanner(binding: Binding, project: string, file: Pla
         }
         await save({key}); created++;
       } else reused++;
-      const issue=await run<Issue>('jira_get_issue',{issue:key,plannerProperties:true});
+      const issue=await run<PlannerJiraIssue>('jira_get_issue',{issue:key,plannerProperties:true});
       if(issue.fields.project.key!==project || issue.fields.issuetype.id!==type.id ||
           (parent && issue.fields.parent?.key!==parent) || (!state.complete && !matches.length && issue.fields.summary!==title) ||
           (issue.properties?.plannerSource && issue.properties.plannerSource !== marker))
@@ -299,7 +308,7 @@ export async function importPlanner(binding: Binding, project: string, file: Pla
       if (storeSource || updateLabels) {
         await run('jira_update_issue',{issue:key, fields:updateLabels ? {labels:nextLabels} : {},
           ...(storeSource ? {plannerSource:marker} : {})});
-        const saved = await run<Issue>('jira_get_issue',{issue:key,plannerProperties:true});
+        const saved = await run<PlannerJiraIssue>('jira_get_issue',{issue:key,plannerProperties:true});
         if ((storeSource && saved.properties?.plannerSource !== marker) ||
             (updateLabels && (nextLabels.some(l=>!saved.fields.labels.includes(l)) ||
               saved.fields.labels.some(l=>obsolete.has(l) && !labels.includes(l)))))
@@ -312,7 +321,7 @@ export async function importPlanner(binding: Binding, project: string, file: Pla
         if (savedCategory?.id) warnings.add(key+' already has a different Jira category');
         else {
           await run('jira_update_issue',{issue:key,fields:{[categories.fieldId]:{id:categoryId}}});
-          const saved=await run<Issue>('jira_get_issue',{issue:key});
+          const saved=await run<PlannerJiraIssue>('jira_get_issue',{issue:key});
           if ((saved.fields[categories.fieldId] as {id?:string}|null)?.id !== categoryId)
             throw new Error('Jira did not confirm the bucket on '+key);
         }
@@ -337,7 +346,7 @@ export async function importPlanner(binding: Binding, project: string, file: Pla
         }
         if (Object.keys(extra.fields).length) {
           await run('jira_update_issue',{issue:key,fields:extra.fields});
-          const saved = await run<Issue>('jira_get_issue',{issue:key});
+          const saved = await run<PlannerJiraIssue>('jira_get_issue',{issue:key});
           const tracking = (saved.fields.timetracking || {}) as Record<string,unknown>;
           if (('description' in extra.fields && !sameLayout(saved.fields.description, formatted))
             || Object.entries(extra.expected).some(([id,v]) => saved.fields[id] !== v)
@@ -376,7 +385,7 @@ export async function importPlanner(binding: Binding, project: string, file: Pla
           await run('jira_put_web_link',{issue:key,globalId:'planner:'+await fingerprint([marker,link.id]),title:link.title.slice(0,255),url:link.url});
         }
       }
-      const verified=await run<Issue>('jira_get_issue',{issue:key});
+      const verified=await run<PlannerJiraIssue>('jira_get_issue',{issue:key});
       if ((row.status && verified.fields.status.name!==row.status) ||
           (row.due && verified.fields.duedate!==(issue.fields.duedate || row.due)) || (startId && verified.fields[startId] !== (issue.fields[startId] || row.start)))
         throw new Error('Jira readback differed for '+key+'. Check the issue before resuming.');
