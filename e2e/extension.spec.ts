@@ -1506,6 +1506,18 @@ test('Snapshot reads a space without page bodies and a label plan changes only p
     const panel = ui.getByRole('region', { name: 'Space snapshot' });
     await panel.getByLabel('Space key').fill('docs');
     await panel.getByLabel(/Include Lifecycler page records/).check();
+    // A file that is not a workflow report stops the pull before Confluence is asked for anything.
+    const notReport = join(directory, 'not-a-report.csv');
+    await writeFile(notReport, 'Name,Owner\nx,y\n');
+    await panel.getByLabel(/Workflow report/).setInputFiles(notReport);
+    const before = requests.length;
+    await panel.getByRole('button', { name: 'Pull snapshot' }).click();
+    await expect(panel.getByRole('alert')).toContainText('needs a title column and a state column');
+    expect(requests.length).toBe(before);
+    const reportFile = join(directory, 'report.csv');
+    await writeFile(reportFile, 'Title,Workflow,State,Expiration\r\n"Draft guide",Review,Standard Review,-\r\n'
+      + 'released guide,Review,Published,"Nov 24, 2029, 12:24:27 PM"\r\nGone page,Review,Draft,-\r\n');
+    await panel.getByLabel(/Workflow report/).setInputFiles(reportFile);
     await panel.getByRole('button', { name: 'Pull snapshot' }).click();
 
     const result = ui.getByRole('region', { name: 'Snapshot result' });
@@ -1534,8 +1546,16 @@ test('Snapshot reads a space without page bodies and a label plan changes only p
     expect(snapshot.pages[1]).toEqual({
       id: '101', title: 'Draft guide', parentId: '500', parentType: 'folder', version: 3, createdAt: '2026-01-01T00:00:00.000Z',
       modifiedAt: '2026-11-03T10:00:00.000Z', ownerId: 'owner', modifiedBy: 'editor', url: cloud + '/wiki/spaces/DOCS/pages/101',
-      labels: ['admin/draft', 'nurse-all'],
+      labels: ['admin/draft', 'nurse-all'], ancestorIds: ['100', '500'], path: ['Home', 'Imaging'], workflow: { state: 'Standard Review' },
     });
+    expect(snapshot.pages[2].workflow.state).toBe('Published');
+    expect(snapshot.pages[2].workflow.expiresAt).toMatch(/^2029-11-2[45]T/);
+    expect(snapshot.pages[3]).not.toHaveProperty('workflow');
+    expect(snapshot.workflowReport).toEqual({ rows: 3, matched: 2 });
+    expect(snapshot.labels).toEqual([
+      { name: 'admin/approved', pages: 1, similar: [] }, { name: 'admin/draft', pages: 2, similar: [] }, { name: 'nurse-all', pages: 1, similar: [] },
+    ]);
+    await expect(result).toContainText('2 of 3 workflow report rows matched a page by title.');
     expect(snapshot.pages[2].labels).toEqual(['admin/approved']);
     expect(snapshot.pages[2].properties).toEqual({ lifecycler: { v: 1, state: 'published', approvedVersion: 4 } });
     const csv = ui.waitForEvent('download');

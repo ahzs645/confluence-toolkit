@@ -1,0 +1,127 @@
+import type { Snapshot } from '../models/snapshot';
+
+/**
+ * Adds what a reader without code needs (a Power Automate flow, a Power App):
+ * each page's ancestors and path, the state and expiry from a workflow report,
+ * and every label with its page count and look-alikes.
+ *
+ * The CSV reader and the look-alike rule mirror `packages/core/src/report.ts`
+ * and `labels.ts` in Lifecycler, so both sides agree on the result.
+ */
+type Base = Omit<Snapshot, 'labels' | 'workflowReport'>;
+export type WorkflowEntry = { title: string; state: string; expiresAt?: string };
+
+/** Splits CSV text into rows, honouring quoted cells, doubled quotes and line breaks inside quotes. */
+export function parseCsv(text: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cell = '';
+  let quoted = false;
+  const source = text.replace(/^﻿/, '');
+  for (let index = 0; index < source.length; index++) {
+    const char = source[index];
+    if (quoted) {
+      if (char === '"' && source[index + 1] === '"') { cell += '"'; index++; }
+      else if (char === '"') quoted = false;
+      else cell += char;
+    } else if (char === '"' && cell === '') quoted = true;
+    else if (char === ',') { row.push(cell); cell = ''; }
+    else if (char === '\n' || char === '\r') {
+      if (char === '\r' && source[index + 1] === '\n') index++;
+      row.push(cell); cell = '';
+      if (row.some(value => value.trim())) rows.push(row);
+      row = [];
+    } else cell += char;
+  }
+  row.push(cell);
+  if (row.some(value => value.trim())) rows.push(row);
+  return rows;
+}
+
+function toIso(value: string | undefined) {
+  const text = value?.trim();
+  if (!text || /^[-–—]$/.test(text)) return undefined;
+  const time = Date.parse(text);
+  return Number.isNaN(time) ? undefined : new Date(time).toISOString();
+}
+
+/** Reads a workflow app's document report. Columns are found by heading: a title, a state, and an expiry when present. */
+export function parseWorkflowReport(csv: string): WorkflowEntry[] {
+  const [header, ...rows] = parseCsv(csv);
+  if (!header) throw new Error('The workflow report is empty.');
+  const names = header.map(name => name.trim().toLowerCase());
+  const column = (...options: string[]) => names.findIndex(name => options.some(option => name === option || name.startsWith(option)));
+  const title = column('title', 'page', 'content');
+  const state = column('state', 'status');
+  if (title < 0 || state < 0) {
+    throw new Error(`The workflow report needs a title column and a state column. Found: ${header.join(', ')}.`);
+  }
+  const expires = column('expiration', 'expiry', 'expires');
+  const entries: WorkflowEntry[] = [];
+  for (const row of rows) {
+    const entry: WorkflowEntry = { title: row[title]?.trim() ?? '', state: (row[state]?.trim() ?? '').slice(0, 120) };
+    if (!entry.title || !entry.state) continue;
+    entry.expiresAt = toIso(row[expires]);
+    entries.push(entry);
+  }
+  return entries;
+}
+
+function fold(label: string) {
+  return label.toLowerCase().replace(/[^a-z0-9]/g, '').replace(/(?<=[a-z]{3})s$/, '');
+}
+
+function withinOneEdit(a: string, b: string) {
+  if (Math.abs(a.length - b.length) > 1) return false;
+  const [short, long] = a.length <= b.length ? [a, b] : [b, a];
+  let i = 0;
+  while (i < short.length && short[i] === long[i]) i++;
+  return short.length === long.length ? short.slice(i + 1) === long.slice(i + 1) : short.slice(i) === long.slice(i + 1);
+}
+
+/** True when two labels are likely the same word typed differently. */
+export function looksAlike(a: string, b: string) {
+  if (a === b) return false;
+  const [x, y] = [fold(a), fold(b)];
+  if (!x || !y) return false;
+  if (x === y) return true;
+  // Short labels and labels that differ only in digits (ed-1, ed-2) are usually distinct on purpose.
+  if (Math.min(x.length, y.length) < 6 || (x.replace(/\d/g, '') === y.replace(/\d/g, '') && /\d/.test(x + y))) return false;
+  return withinOneEdit(x, y);
+}
+
+export function enrichSnapshot(snapshot: Base, report: WorkflowEntry[]): Omit<Snapshot, 'format'> & { format: Snapshot['format'] } {
+  const parents = new Map<string, { title: string; parentId?: string }>();
+  for (const container of snapshot.containers) parents.set(container.id, container);
+  for (const page of snapshot.pages) parents.set(page.id, page);
+  const byTitle = new Map(report.map(entry => [entry.title.trim().toLowerCase(), entry]));
+  let matched = 0;
+
+  const pages = snapshot.pages.map(page => {
+    const ancestorIds: string[] = [];
+    const path: string[] = [];
+    const seen = new Set([page.id]);
+    for (let next = page.parentId; next && !seen.has(next) && ancestorIds.length < 200; next = parents.get(next)?.parentId) {
+      seen.add(next);
+      const parent = parents.get(next);
+      ancestorIds.unshift(next);
+      if (!parent) break;
+      path.unshift(parent.title);
+    }
+    const entry = byTitle.get(page.title.trim().toLowerCase());
+    if (entry) matched++;
+    return { ...page, ancestorIds, path, workflow: entry ? { state: entry.state, expiresAt: entry.expiresAt } : undefined };
+  });
+
+  const counts = new Map<string, number>();
+  for (const page of pages) for (const label of page.labels) counts.set(label, (counts.get(label) ?? 0) + 1);
+  const names = [...counts.keys()].sort();
+  // Comparing every pair is fine for the few hundred labels a space has; past that, look-alikes are skipped.
+  const compare = names.length <= 3000;
+  return {
+    ...snapshot, pages,
+    labels: names.slice(0, 5000).map(name => ({ name, pages: counts.get(name)!,
+      similar: compare ? names.filter(other => looksAlike(name, other)).slice(0, 50) : [] })),
+    workflowReport: report.length ? { rows: report.length, matched } : undefined,
+  };
+}

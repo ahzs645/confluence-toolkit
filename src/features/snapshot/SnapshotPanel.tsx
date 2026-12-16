@@ -33,6 +33,7 @@ export function SnapshotPanel({ binding, visible }: { binding: Binding; visible:
   const [spaceMessage, setSpaceMessage] = useState('');
   const [records, setRecords] = useState(false);
   const [extraKeys, setExtraKeys] = useState('');
+  const [workflowCsv, setWorkflowCsv] = useState<string>();
   const [running, setRunning] = useState<'snapshot' | 'preview' | 'apply'>();
   const [progress, setProgress] = useState('');
   const [error, setError] = useState('');
@@ -72,7 +73,7 @@ export function SnapshotPanel({ binding, visible }: { binding: Binding; visible:
     setProgress('Starting…');
     try {
       const propertyKeys = [...new Set([...(records ? [RECORD_KEY] : []), ...extraKeys.split(',').map(key => key.trim()).filter(Boolean)])];
-      setSnapshot(await request<Snapshot>({ type: 'snapshot', documentId, request: { space, propertyKeys } }));
+      setSnapshot(await request<Snapshot>({ type: 'snapshot', documentId, request: { space, propertyKeys, workflowCsv } }));
     } catch (error) { setError(message(error, 'The snapshot failed.')); }
     finally { setRunning(undefined); }
   }
@@ -150,6 +151,15 @@ export function SnapshotPanel({ binding, visible }: { binding: Binding; visible:
               <p>Each key adds one request per page. Use <strong>Confluence tools → List page properties</strong> on one page to see which keys exist.</p>
             </div>
           </details>
+          <label>Workflow report (CSV), optional<input type="file" accept=".csv,text/csv" aria-describedby="snapshot-report"
+            onChange={event => {
+              const file = event.target.files?.[0];
+              setError('');
+              if (!file) return setWorkflowCsv(undefined);
+              if (file.size > 8_000_000) { event.target.value = ''; setWorkflowCsv(undefined); return setError('The workflow report is larger than 8 MB.'); }
+              void file.text().then(setWorkflowCsv, () => setError('The workflow report could not be read.'));
+            }} /></label>
+          <p id="snapshot-report">The CSV export of your workflow app's document report. Each page's state and expiry are added to the snapshot by matching titles.</p>
           <button type="submit" className="primary">Pull snapshot</button>
         </fieldset>
       </form>
@@ -179,6 +189,7 @@ export function SnapshotPanel({ binding, visible }: { binding: Binding; visible:
         <div><span>Pages without labels</span><strong>{snapshot.pages.filter(page => !page.labels.length).length}</strong></div>
         <div><span>Problems</span><strong className={snapshot.issues.length ? 'danger' : undefined}>{snapshot.issues.length}</strong></div>
       </div>
+      {snapshot.workflowReport && <p>{snapshot.workflowReport.matched} of {snapshot.workflowReport.rows} workflow report rows matched a page by title.</p>}
       {!snapshot.complete && <p role="status">This snapshot is incomplete. Some pages or labels are missing; see the problems below.</p>}
       {snapshot.issues.length > 0 && <details>
         <summary>Problems ({snapshot.issues.length})</summary>

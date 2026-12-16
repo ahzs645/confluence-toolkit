@@ -2,12 +2,13 @@ import type { Binding, Reply, Site } from '../models/messages';
 import { SNAPSHOT_FORMAT, snapshotSchema, type Snapshot, type SnapshotPage } from '../models/snapshot';
 import type { ToolArgs, ToolName } from '../models/tools';
 import { csvCell } from './AuditExport';
+import { enrichSnapshot, parseWorkflowReport } from './SnapshotEnrich';
 import { siteLink } from './sites';
 
 export type SnapshotCall = <K extends ToolName>(tool: K, input: ToolArgs<K>) => Promise<Reply>;
 type Json = Record<string, any>;
 type Listing = { results: Json[]; nextCursor?: string; nextStart?: number };
-type Options = { space: string; propertyKeys: string[]; pageLimit: number };
+type Options = { space: string; propertyKeys: string[]; pageLimit: number; workflowCsv?: string };
 
 const pause = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 const isoDate = (value: unknown) => {
@@ -90,6 +91,9 @@ export async function collectSnapshot(site: Site, identity: Binding['identity'],
   const issues: Snapshot['issues'] = [];
   const note = (message: string, pageId?: string) => { if (issues.length < 5000) issues.push({ pageId, message: message.slice(0, 1000) }); };
 
+  // Read the report first, so a file that is not a workflow report stops the pull before any request is made.
+  const report = options.workflowCsv ? parseWorkflowReport(options.workflowCsv) : [];
+
   progress('Finding the space…');
   let space: Snapshot['space'] = { key: options.space };
   await everyPage(call, 'list_spaces', { key: options.space, limit: 25 }, signal, items => {
@@ -162,16 +166,17 @@ export async function collectSnapshot(site: Site, identity: Binding['identity'],
     }
   }
 
-  return snapshotSchema.parse({
+  return snapshotSchema.parse(enrichSnapshot({
     format: SNAPSHOT_FORMAT, generatedAt: new Date().toISOString(), site: { origin: site.origin, context: site.context, deployment: site.deployment },
     pulledBy: { id: identity.id, name: identity.name }, space, complete, pages, containers, issues,
-  });
+  }, report));
 }
 
 export function snapshotCsv(snapshot: Snapshot) {
-  const rows: (string | number | undefined)[][] = [['Page ID', 'Title', 'Parent ID', 'Version', 'Modified', 'Labels', 'URL']];
+  const rows: (string | number | undefined)[][] = [['Page ID', 'Title', 'Parent ID', 'Version', 'Modified', 'Labels', 'URL', 'Path', 'Workflow state', 'Workflow expiry']];
   for (const page of snapshot.pages) {
-    rows.push([page.id, page.title, page.parentId, page.version, page.modifiedAt, page.labels.join('; '), page.url]);
+    rows.push([page.id, page.title, page.parentId, page.version, page.modifiedAt, page.labels.join('; '), page.url,
+      page.path?.join(' / '), page.workflow?.state, page.workflow?.expiresAt]);
   }
   return rows.map(row => row.map(csvCell).join(',')).join('\r\n') + '\r\n';
 }

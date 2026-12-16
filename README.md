@@ -92,6 +92,8 @@ npm run --silent planner:owners -- --project TEST --file /path/to/planner-export
 
 Open **Snapshot** to read one space into a file. The snapshot lists every current page with its ID, title, parent, version, dates and labels. It reads page listings and labels only and requests no page content. On Cloud it also reads the folders that pages sit in, so a reader can follow a branch to its top. Personal `my:` labels are left out. **Download snapshot** saves `lifecycler-snapshot-<SPACE>-<date>.json`, and **Download CSV** saves one row per page.
 
+Each page also carries the IDs and titles of the pages above it, and the file lists every label with its page count and any other label that looks like the same word. To add each page's workflow state and expiry, choose the CSV export of your workflow app's document report under **Workflow report** before pulling. Rows are matched to pages by title, and the result shows how many matched. With these, a Power Automate flow or a Power App can use the file directly.
+
 Select **Include Lifecycler page records** to copy the `lifecycler` content property onto each page that has one. Other property keys can be listed under **Other content properties**. Each key adds one request per page. To see which keys a page carries, run **Confluence tools → List page properties** on it.
 
 A snapshot is pulled by a person and nothing runs unattended. After a pull, set **Remind me to pull it again every** to a number of days. When a space is past its interval, the toolbar icon shows a count of the spaces that are due.

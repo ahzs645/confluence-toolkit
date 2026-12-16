@@ -18,6 +18,8 @@ export const snapshotRequestSchema = z.strictObject({
   /** Content property keys to copy onto each page. Each key costs one request per page. */
   propertyKeys: z.array(z.string().regex(/^[\w.:-]{1,255}$/)).max(5).default([]),
   pageLimit: z.number().int().min(1).max(20_000).default(5000),
+  /** Text of a workflow app's document report (CSV). Its state and expiry are merged onto pages by title. */
+  workflowCsv: z.string().max(8_000_000).optional(),
 });
 
 const page = z.strictObject({
@@ -34,6 +36,10 @@ const page = z.strictObject({
   url: z.url().optional(),
   labels: z.array(label).max(1000),
   properties: z.record(z.string(), z.unknown()).optional(),
+  /** The pages and folders above this one, outermost first, and their titles. */
+  ancestorIds: z.array(contentId).max(200).optional(),
+  path: z.array(z.string().max(255)).max(200).optional(),
+  workflow: z.strictObject({ state: z.string().min(1).max(120), expiresAt: timestamp.optional() }).optional(),
 });
 
 export const snapshotSchema = z.strictObject({
@@ -46,6 +52,9 @@ export const snapshotSchema = z.strictObject({
   pages: z.array(page).max(20_000),
   containers: z.array(z.strictObject({ id: contentId, title: z.string().max(255), type: z.string().max(40), parentId: contentId.optional() })).max(5000),
   issues: z.array(z.strictObject({ pageId: contentId.optional(), message: z.string().max(1000) })).max(5000),
+  /** Every label with how many pages carry it and which other labels look like the same word. */
+  labels: z.array(z.strictObject({ name: label, pages: z.number().int().min(0), similar: z.array(label).max(50) })).max(5000).optional(),
+  workflowReport: z.strictObject({ rows: z.number().int().min(0), matched: z.number().int().min(0) }).optional(),
 });
 
 export const labelPlanSchema = z.object({
