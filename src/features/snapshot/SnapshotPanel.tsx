@@ -205,7 +205,7 @@ export function SnapshotPanel({ binding, visible }: { binding: Binding; visible:
         <h3>Plan preview</h3>
         <p>{preview.rows.filter(row => row.status === 'ready').length} of {preview.rows.length} pages can be changed. Nothing has been changed yet.</p>
         <div className="audit-table" tabIndex={0}>
-          <table>
+          <table className="plan-table">
             <thead><tr><th scope="col">Apply</th><th scope="col">Page</th><th scope="col">Changes</th><th scope="col">Status</th></tr></thead>
             <tbody>{preview.rows.map(row => <tr key={row.pageId}>
               <td><input type="checkbox" aria-label={'Apply to ' + row.title} disabled={row.status !== 'ready' || !!running}
