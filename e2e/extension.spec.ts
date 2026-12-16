@@ -1443,3 +1443,148 @@ test('category removal requires zero live matches and the reviewed option identi
     expect(deleted).toBe(true);
   } finally {await close();}
 });
+
+test('Snapshot reads a space without page bodies and a label plan changes only pages that still match', async () => {
+  const { browser, close, uiUrl } = await openExtension(cloud);
+  const directory = await mkdtemp(join(tmpdir(), 'confluence-plan-'));
+  try {
+    const tab = await browser.newPage();
+    const labels = new Map<string, { name: string; prefix: string }[]>([
+      ['100', []],
+      ['101', [{ name: 'admin/draft', prefix: 'global' }, { name: 'nurse-all', prefix: 'global' }, { name: 'mine', prefix: 'my' }]],
+      ['102', [{ name: 'admin/approved', prefix: 'global' }]],
+      ['103', [{ name: 'admin/draft', prefix: 'global' }]],
+    ]);
+    const listing = (id: string, title: string, parentId: string | undefined, parentType: string | undefined, number: number) => ({
+      id, title, parentId, parentType, status: 'current', version: { number, createdAt: '2026-11-0' + number + 'T10:00:00.000Z', authorId: 'editor' },
+      createdAt: '2026-01-01T00:00:00.000Z', ownerId: 'owner', body: {}, _links: { webui: '/spaces/DOCS/pages/' + id },
+    });
+    const requests: string[] = [];
+    let throttled = false;
+
+    await tab.route(cloud + '/**', async route => {
+      const request = route.request();
+      const { pathname, searchParams } = new URL(request.url());
+      const method = request.method();
+      if (pathname === '/wiki/home') return route.fulfill({ body: '<title>Fixture</title>', contentType: 'text/html' });
+      requests.push(method + ' ' + pathname + (searchParams.get('name') ? '?name=' + searchParams.get('name') : ''));
+      if (pathname === '/wiki/rest/api/user/current') return json(route, { accountId: 'register-user', displayName: 'Register user' });
+      if (pathname === '/wiki/api/v2/spaces') return json(route, searchParams.get('keys') === 'docs'
+        ? { results: [{ id: '10', key: 'DOCS', name: 'Documentation' }] } : { results: [] });
+      if (pathname === '/wiki/api/v2/spaces/10/pages') return json(route, searchParams.has('cursor')
+        ? { results: [listing('102', 'Released guide', '100', 'page', 4), listing('103', 'Changed guide', '100', 'page', 2)] }
+        : { results: [listing('100', 'Home', undefined, undefined, 1), listing('101', 'Draft guide', '500', 'folder', 3)],
+            _links: { next: '/wiki/api/v2/spaces/10/pages?cursor=more' } });
+      if (pathname === '/wiki/api/v2/folders/500') return json(route, { id: '500', title: 'Imaging', parentId: '100', parentType: 'page' });
+      const labelPage = pathname.match(/^\/wiki\/api\/v2\/pages\/(\d+)\/labels$/)?.[1];
+      if (labelPage) {
+        if (labelPage === '102' && !throttled) { throttled = true; return json(route, {}, 429); }
+        return json(route, { results: labels.get(labelPage) ?? [] });
+      }
+      const propertyPage = pathname.match(/^\/wiki\/api\/v2\/pages\/(\d+)\/properties$/)?.[1];
+      if (propertyPage) return json(route, { results: propertyPage === '102' && searchParams.get('key') === 'lifecycler'
+        ? [{ id: '9', key: 'lifecycler', value: { v: 1, state: 'published', approvedVersion: 4 }, version: { number: 2 } }] : [] });
+      const writePage = pathname.match(/^\/wiki\/rest\/api\/content\/(\d+)\/label$/)?.[1];
+      if (writePage && method === 'POST') {
+        const added = request.postDataJSON() as { prefix: string; name: string }[];
+        labels.set(writePage, [...labels.get(writePage)!, ...added]);
+        return json(route, { results: labels.get(writePage) });
+      }
+      if (writePage && method === 'DELETE') {
+        labels.set(writePage, labels.get(writePage)!.filter(item => item.name !== searchParams.get('name')));
+        return blank(route);
+      }
+      return json(route, {}, 404);
+    });
+
+    await tab.goto(cloud + '/wiki/home');
+    const ui = await browser.newPage();
+    await ui.goto(uiUrl + '/sidepanel.html');
+    await ui.getByRole('button', { name: 'Connect tab' }).click();
+    await expect(ui.getByText('Register user', { exact: true })).toBeVisible();
+    await ui.getByRole('button', { name: 'Snapshot', exact: true }).click();
+    const panel = ui.getByRole('region', { name: 'Space snapshot' });
+    await panel.getByLabel('Space key').fill('docs');
+    await panel.getByLabel(/Include Lifecycler page records/).check();
+    await panel.getByRole('button', { name: 'Pull snapshot' }).click();
+
+    const result = ui.getByRole('region', { name: 'Snapshot result' });
+    await expect(result.getByRole('heading', { name: 'Documentation' })).toBeVisible({ timeout: 15_000 });
+    await expect(result.getByRole('region', { name: 'Snapshot totals' })).toContainText('Pages4');
+    await expect(result.getByRole('region', { name: 'Snapshot totals' })).toContainText('Distinct labels3');
+    await expect(panel).toContainText('DOCS was last pulled today (4 pages).');
+    // Only listings, labels, properties and the folder were read: no page body was requested.
+    expect(requests.filter(item => /\/pages\/\d+$/.test(item) || item.includes('/rest/api/content/'))).toEqual([]);
+
+    const download = ui.waitForEvent('download');
+    await result.getByRole('button', { name: 'Download snapshot' }).click();
+    const saved = await download;
+    expect(saved.suggestedFilename()).toMatch(/^lifecycler-snapshot-DOCS-\d{4}-\d\d-\d\d\.json$/);
+    const snapshot = JSON.parse(await readFile((await saved.path())!, 'utf8'));
+    expect(snapshot).toMatchObject({
+      format: 'lifecycler-snapshot-v1', complete: true, issues: [],
+      site: { origin: cloud, context: '/wiki', deployment: 'cloud' },
+      pulledBy: { id: 'register-user', name: 'Register user' },
+      space: { id: '10', key: 'DOCS', name: 'Documentation' },
+      containers: [{ id: '500', title: 'Imaging', type: 'folder', parentId: '100' }],
+    });
+    expect(snapshot.pages.map((page: { id: string }) => page.id)).toEqual(['100', '101', '102', '103']);
+    expect(snapshot.pages[1]).toEqual({
+      id: '101', title: 'Draft guide', parentId: '500', parentType: 'folder', version: 3, createdAt: '2026-01-01T00:00:00.000Z',
+      modifiedAt: '2026-11-03T10:00:00.000Z', ownerId: 'owner', modifiedBy: 'editor', url: cloud + '/wiki/spaces/DOCS/pages/101',
+      labels: ['admin/draft', 'nurse-all'],
+    });
+    expect(snapshot.pages[2].labels).toEqual(['admin/approved']);
+    expect(snapshot.pages[2].properties).toEqual({ lifecycler: { v: 1, state: 'published', approvedVersion: 4 } });
+    const csv = ui.waitForEvent('download');
+    await result.getByRole('button', { name: 'Download CSV' }).click();
+    expect(await readFile((await (await csv).path())!, 'utf8')).toContain('"101","Draft guide","500","3","2026-11-03T10:00:00.000Z","admin/draft; nurse-all"');
+
+    await panel.getByLabel(/Remind me to pull it again every/).fill('14');
+    const worker = browser.serviceWorkers()[0]!;
+    await expect.poll(() => worker.evaluate(async () => Object.values((await chrome.storage.local.get('toolkit-snapshot-schedule'))['toolkit-snapshot-schedule'] as object)))
+      .toMatchObject([{ space: 'DOCS', pages: 4, everyDays: 14 }]);
+    await expect.poll(() => worker.evaluate(() => chrome.action.getBadgeText({}))).toBe('');
+
+    // Page 103 gains a label after the snapshot, so the plan must leave it alone.
+    labels.set('103', [...labels.get('103')!, { name: 'late-edit', prefix: 'global' }]);
+    const site = { origin: cloud, context: '/wiki', deployment: 'cloud' };
+    const plan = { format: 'lifecycler-label-plan-v1', createdAt: '2026-12-01T00:00:00.000Z', basedOn: snapshot.generatedAt, site, spaceKey: 'DOCS', note: 'Release two guides.',
+      pages: [
+        { pageId: '101', title: 'Draft guide', expectedLabels: ['admin/draft', 'nurse-all'], add: ['admin/approved'], remove: ['admin/draft'] },
+        { pageId: '102', title: 'Released guide', expectedLabels: ['admin/draft'], add: ['admin/approved'], remove: ['admin/draft'] },
+        { pageId: '103', title: 'Changed guide', expectedLabels: ['admin/draft'], add: ['admin/approved'], remove: ['admin/draft'] },
+      ] };
+    const plans = ui.getByRole('region', { name: 'Label plan' });
+    const elsewhere = join(directory, 'elsewhere.json');
+    await writeFile(elsewhere, JSON.stringify({ ...plan, site: { ...site, origin: 'https://other-fixture.atlassian.net' } }));
+    await plans.getByLabel('Plan file').setInputFiles(elsewhere);
+    await plans.getByRole('button', { name: 'Preview plan' }).click();
+    await expect(plans.getByRole('alert')).toContainText('This plan was made for other-fixture.atlassian.net.');
+
+    const planFile = join(directory, 'plan.json');
+    await writeFile(planFile, JSON.stringify(plan));
+    await plans.getByLabel('Plan file').setInputFiles(planFile);
+    await expect(plans).toContainText('3 pages in DOCS');
+    await expect(plans).toContainText('Release two guides.');
+    await plans.getByRole('button', { name: 'Preview plan' }).click();
+    const preview = ui.getByRole('region', { name: 'Plan preview' });
+    await expect(preview).toContainText('1 of 3 pages can be changed. Nothing has been changed yet.');
+    await expect(preview.getByRole('row', { name: /Released guide/ })).toContainText('Already done');
+    await expect(preview.getByRole('row', { name: /Changed guide/ })).toContainText('Held back · Labels changed since the snapshot. Added: late-edit.');
+    await expect(preview.getByLabel('Apply to Changed guide')).toBeDisabled();
+    await expect(preview.getByLabel('Apply to Draft guide')).toBeChecked();
+    expect(requests.some(item => item.startsWith('POST') || item.startsWith('DELETE'))).toBe(false);
+
+    await preview.getByRole('button', { name: 'Apply to 1 selected page' }).click();
+    await expect(ui.getByRole('region', { name: 'Plan results' })).toContainText('1 page changed.');
+    expect(requests.filter(item => item.startsWith('POST') || item.startsWith('DELETE'))).toEqual([
+      'POST /wiki/rest/api/content/101/label', 'DELETE /wiki/rest/api/content/101/label?name=admin/draft',
+    ]);
+    expect(labels.get('101')!.map(item => item.name)).toEqual(['nurse-all', 'mine', 'admin/approved']);
+    expect(labels.get('103')!.map(item => item.name)).toEqual(['admin/draft', 'late-edit']);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+    await close();
+  }
+});

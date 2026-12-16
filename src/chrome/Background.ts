@@ -5,6 +5,8 @@ import { auditPageBatch } from '../services/AuditPages';
 import { applyRepair, previewRepair } from './LinkRepairActivity';
 import { cancelAudit, startAudit } from './AuditActivity';
 import { clearScriptActivity, runScript } from './ScriptActivity';
+import { applyLabelPlan, cancelSnapshot, previewLabelPlan, startSnapshot } from './SnapshotActivity';
+import { dueSchedules, SNAPSHOT_SCHEDULE_KEY, type SnapshotSchedule } from '../models/snapshot';
 import { stageEditorFile, uploadInConfluenceDocument } from './AttachmentUpload';
 import { deleteUnusedJiraCategory, setupJiraLocalField, showJiraLocalFieldColumn } from './JiraLocalField';
 import { httpsUrl, makeSite, matchesSite, siteLink } from '../services/sites';
@@ -289,6 +291,22 @@ async function handle(message: Record<string, unknown>): Promise<Reply> {
       if (typeof message.documentId === 'string') cancelAudit(message.documentId);
       return { ok: true, data: null };
     }
+    case 'snapshot':
+    case 'labelplan:preview':
+    case 'labelplan:apply': {
+      const binding = await getBinding();
+      if (!binding || binding.documentId !== message.documentId) throw new Error('Connect the original Confluence tab first.');
+      const call: Parameters<typeof startSnapshot>[2] = async (tool, input) => {
+        if ((await getBinding())?.documentId !== binding.documentId) return { ok: false, error: 'The Confluence tab disconnected. Reconnect it and try again.' };
+        return runOnTab(binding, parseTool(tool, input));
+      };
+      if (message.type === 'snapshot') return startSnapshot(binding, message.request, call);
+      return message.type === 'labelplan:preview' ? previewLabelPlan(binding, call, message.plan) : applyLabelPlan(binding, call, message.input);
+    }
+    case 'snapshot:cancel': {
+      if (typeof message.documentId === 'string') cancelSnapshot(message.documentId);
+      return { ok: true, data: null };
+    }
     case 'script': {
       const binding = await getBinding();
       if (!binding || binding.documentId !== message.documentId) throw new Error('Connect the original Confluence tab first.');
@@ -341,3 +359,20 @@ chrome.tabs.onUpdated.addListener((tabId, change) => {
   if (change.status === 'loading') resetOnTabChange(tabId);
   else if (change.url) resetOnTabChange(tabId, change.url);
 });
+
+// A snapshot is pulled by a person, so the extension only reminds: the toolbar
+// badge shows how many spaces are past the interval their owner chose.
+const SNAPSHOT_ALARM = 'toolkit-snapshot-reminder';
+
+async function showSnapshotReminder() {
+  const schedule = (await chrome.storage.local.get(SNAPSHOT_SCHEDULE_KEY))[SNAPSHOT_SCHEDULE_KEY] as SnapshotSchedule | undefined;
+  const due = dueSchedules(schedule ?? {});
+  await chrome.action.setBadgeText({ text: due.length ? String(due.length) : '' });
+  await chrome.action.setTitle({ title: due.length
+    ? 'Confluence Toolkit · snapshot due for ' + due.map(item => item.space).join(', ') : 'Confluence Toolkit' });
+}
+
+chrome.runtime.onInstalled.addListener(() => void chrome.alarms.create(SNAPSHOT_ALARM, { periodInMinutes: 360 }));
+chrome.runtime.onStartup.addListener(() => void showSnapshotReminder());
+chrome.alarms.onAlarm.addListener(alarm => { if (alarm.name === SNAPSHOT_ALARM) void showSnapshotReminder(); });
+chrome.storage.onChanged.addListener((changes, area) => { if (area === 'local' && changes[SNAPSHOT_SCHEDULE_KEY]) void showSnapshotReminder(); });

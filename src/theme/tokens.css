@@ -191,5 +191,8 @@ summary .status { margin-left: auto; }
 .repair-diff { list-style: none; padding: 0; margin: 0; }
 .repair-diff li { display: grid; gap: .25rem; margin: .3rem 0; overflow-wrap: anywhere; }
 .repair-diff del, .repair-diff ins { font-family: ui-monospace, monospace; border-radius: .25rem; padding: .2rem .4rem; }
+.label-diff ins, .label-diff del { display: inline-block; font-family: ui-monospace, monospace; border-radius: .25rem; padding: .1rem .35rem; margin: .1rem .2rem .1rem 0; text-decoration: none; }
+.label-diff del { background: var(--danger-bg); color: var(--danger); }
+.label-diff ins { background: var(--subtle); color: var(--accent-text, inherit); }
 .repair-diff del { background: var(--danger-bg); color: var(--danger); }
 .repair-diff ins { background: var(--subtle); color: var(--accent-text, inherit); }

@@ -9,6 +9,6 @@
   "background": { "service_worker": "static/js/background.js" },
   "side_panel": { "default_path": "sidepanel.html" },
   "icons": { "16": "logo16.png", "48": "logo48.png", "128": "logo128.png" },
-  "permissions": ["scripting", "storage", "tabs", "sidePanel", "nativeMessaging"],
+  "permissions": ["scripting", "storage", "tabs", "sidePanel", "nativeMessaging", "alarms"],
   "optional_host_permissions": ["https://*/*"]
 }

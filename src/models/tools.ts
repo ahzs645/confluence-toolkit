@@ -10,6 +10,9 @@ const id = z.string().regex(/^\d{1,30}$/).describe('Confluence numeric ID as a s
 const space = z.string().regex(/^[\w~-]{1,100}$/).describe('Cloud space ID or Data Center space key');
 const title = z.string().trim().min(1).max(255);
 const storage = z.string().max(160_000).describe('Confluence storage-format markup');
+// Labels may be namespaced with a slash, as in admin/draft.
+const newLabel = z.string().max(255).regex(/^[a-z0-9_-]+(?:\/[a-z0-9_-]+)*$/);
+const existingLabel = z.string().min(1).max(255).regex(/^\S+$/);
 const pagination = {
   limit: z.number().int().min(1).max(100).default(25),
   cursor: z.string().min(1).max(4096).optional(),
@@ -23,7 +26,9 @@ export const tools = {
     cql: z.string().trim().min(1).max(3000).optional(),
     ...pagination,
   }),
-  list_spaces: tool('List spaces', 'List spaces accessible to the signed-in account.', false, pagination),
+  list_spaces: tool('List spaces', 'List spaces accessible to the signed-in account. Pass a key to look up one space.', false, {
+    ...pagination, key: z.string().regex(/^[\w~-]{1,100}$/).optional(),
+  }),
   get_page: tool('Read page', 'Get a Confluence page, including storage markup and current version.', false, { pageId: id }),
   list_children: tool('List child pages', 'List direct child pages and other child items where supported.', false, { pageId: id, ...pagination }),
   create_page: tool('Create page', 'Create a page in a space, optionally under a parent. Use the space ID on Cloud and the space key on Data Center.', true, {
@@ -58,7 +63,7 @@ export const tools = {
       .regex(/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/),
   }),
   list_labels: tool('List labels', 'List the labels applied to a page.', false, { pageId: id, ...pagination }),
-  add_label: tool('Add label', 'Add a global label to a page.', true, { pageId: id, name: z.string().regex(/^[a-z0-9_-]{1,255}$/) }),
+  add_label: tool('Add label', 'Add a global label to a page.', true, { pageId: id, name: newLabel }),
   list_space_pages: tool('List pages in a space', 'List current pages directly from a space. Use the Cloud space ID or Data Center space key.', false, {
     space, ...pagination,
   }),
@@ -101,7 +106,11 @@ export const tools = {
     attachmentId: z.string().regex(/^(?:att)?[0-9]{1,30}$/), confirm: z.literal(true),
   }, true),
   get_content_restrictions: tool('Read page restrictions', 'List the access restrictions configured for this content.', false, { pageId: id, ...pagination }),
-  remove_label: tool('Remove label', 'Remove a global label from a page.', true, { pageId: id, name: z.string().regex(/^[a-z0-9_-]{1,255}$/) }),
+  remove_label: tool('Remove label', 'Remove a global label from a page.', true, { pageId: id, name: existingLabel }),
+  list_page_properties: tool('List page properties', 'Read the content properties stored on a page, optionally one key.', false, {
+    pageId: id, key: z.string().regex(/^[\w.:-]{1,255}$/).optional(), ...pagination,
+  }),
+  get_folder: tool('Read folder', 'Read a Cloud folder and its parent.', false, { folderId: id }),
   ...jiraTools,
 };
 

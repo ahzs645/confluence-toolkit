@@ -30,7 +30,7 @@ This command registers a user-level native host for Chrome and prints the MCP cl
 
 In Confluence Toolkit, expand **Local assistant** and click **Start bridge**. Choose **Read only**, **Edit existing**, **Create and edit**, or **Full access** before starting it. Full access includes destructive tools. The bridge can use separate Confluence and Jira connections. Switching or reloading either connected tab stops the bridge and requires reconnecting that tab.
 
-The MCP server communicates over stdio and a private Unix socket. It exposes 87 tools across Confluence and Jira. The extension's **Confluence tools** and **Jira** views also run those registered operations with structured JSON arguments and no local host. Cloud and Data Center operations use the selected tab’s same-origin session. Chrome keeps the session cookies. Page updates require the version read when preparing the change, and failures are surfaced to the caller for reconciliation.
+The MCP server communicates over stdio and a private Unix socket. It exposes 89 tools across Confluence and Jira. The extension's **Confluence tools** and **Jira** views also run those registered operations with structured JSON arguments and no local host. Cloud and Data Center operations use the selected tab’s same-origin session. Chrome keeps the session cookies. Page updates require the version read when preparing the change, and failures are surfaced to the caller for reconciliation.
 
 ## Tools in the Chrome side panel
 
@@ -87,6 +87,20 @@ To apply only the owner rules to previously imported Jira Cloud cards, start the
 ```sh
 npm run --silent planner:owners -- --project TEST --file /path/to/planner-export.json
 ```
+
+## Space snapshot and label plans
+
+Open **Snapshot** to read one space into a file. The snapshot lists every current page with its ID, title, parent, version, dates and labels. It reads page listings and labels only and requests no page content. On Cloud it also reads the folders that pages sit in, so a reader can follow a branch to its top. Personal `my:` labels are left out. **Download snapshot** saves `lifecycler-snapshot-<SPACE>-<date>.json`, and **Download CSV** saves one row per page.
+
+Select **Include Lifecycler page records** to copy the `lifecycler` content property onto each page that has one. Other property keys can be listed under **Other content properties**. Each key adds one request per page. To see which keys a page carries, run **Confluence tools → List page properties** on it.
+
+A snapshot is pulled by a person and nothing runs unattended. After a pull, set **Remind me to pull it again every** to a number of days. When a space is past its interval, the toolbar icon shows a count of the spaces that are due.
+
+The snapshot format is `lifecycler-snapshot-v1`. The [Lifecycler](https://github.com/ahzs645/lifecycler) web app reads it to build a page register, list findings, and work out label clean-ups. Those clean-ups come back as a label plan (`lifecycler-label-plan-v1`).
+
+Under **Label plan**, choose a plan file and select **Preview plan**. The preview reads each page's current labels and compares them with the labels the plan expected. Pages that match are **Ready**. Pages whose labels changed since the snapshot are **Held back** and cannot be selected. **Apply to N selected pages** re-reads each page, adds the new labels, removes the old ones, and reads the page again to confirm. A plan made on one site cannot be applied on another. **Download results** saves what changed on each page.
+
+Label names can be namespaced with a slash, such as `admin/draft`. Removing a label from the last page that carries it removes the label from the space, because Confluence keeps no separate list of labels.
 
 ## Search & Audit
 
@@ -165,7 +179,7 @@ To verify a live signed-in tenant, run `npm run smoke` with a read-only bridge. 
 - `public/` holds the Chrome manifest and HTML entry points.
 - `src/chrome/` contains the background worker and tab content script.
 - `src/services/` contains Confluence request mapping and extension messaging.
-- `src/features/` contains connection and workspace screens.
+- `src/features/` contains connection, workspace, audit and snapshot screens.
 - `bridge/` contains the native messaging host and MCP server.
 - `scripts/` contains build, install, CLI, and live smoke commands.
 - `e2e/` contains browser, bridge, and CLI tests.

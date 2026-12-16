@@ -42,11 +42,13 @@ function buildRequest(call: Exclude<ToolCall, JiraCall>, cloud: boolean): Reques
       return { path: v1 + '/search', query: { ...pageQuery, cql: cql ?? `type = page AND text ~ "${escaped}"` } };
     }
     case 'list_spaces':
-      return { path: cloud ? v2 + '/spaces' : v1 + '/space', query: pageQuery };
+      return { path: cloud ? v2 + '/spaces' : v1 + '/space',
+        query: { ...pageQuery, [cloud ? 'keys' : 'spaceKey']: call.input.key } };
     case 'list_space_pages':
       return cloud
         ? { path: v2 + '/spaces/' + call.input.space + '/pages', query: { ...pageQuery, status: 'current' } }
-        : { path: content, query: { ...pageQuery, spaceKey: call.input.space, type: 'page', status: 'current' } };
+        : { path: content, query: { ...pageQuery, spaceKey: call.input.space, type: 'page', status: 'current',
+            expand: 'version,ancestors,metadata.labels,history' } };
     case 'get_space':
       return { path: (cloud ? v2 + '/spaces/' : v1 + '/space/') + call.input.space };
     case 'find_page_by_title':
@@ -148,6 +150,12 @@ function buildRequest(call: Exclude<ToolCall, JiraCall>, cloud: boolean): Reques
       return { path: contentPath + '/label', method: 'POST', body: [{ prefix: 'global', name: call.input.name }] };
     case 'remove_label':
       return { path: contentPath + '/label', method: 'DELETE', query: { name: call.input.name } };
+    case 'list_page_properties':
+      return { path: cloud ? pagePath + '/properties' : contentPath + '/property',
+        query: { ...pageQuery, key: cloud ? call.input.key : undefined } };
+    case 'get_folder':
+      if (!cloud) throw new ConfluenceError('Folders are available on Confluence Cloud.');
+      return { path: v2 + '/folders/' + call.input.folderId };
   }
 }
 

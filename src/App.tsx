@@ -5,13 +5,14 @@ import { AuditPanel } from './features/audit/AuditPanel';
 import { ScriptsPanel } from './features/scripts/ScriptsPanel';
 import { ToolPanel } from './features/scripts/ToolPanel';
 import { PlannerPanel } from './features/planner/PlannerPanel';
+import { SnapshotPanel } from './features/snapshot/SnapshotPanel';
 import { Workspace } from './features/workspace/Workspace';
 import { request } from './services/ExtensionCommunicationService';
 
 const surface = document.documentElement.dataset.surface;
 const views = [
   { id: 'pages', label: 'Pages' }, { id: 'scripts', label: 'Scripts' },
-  { id: 'audit', label: 'Search & Audit' },
+  { id: 'audit', label: 'Search & Audit' }, { id: 'snapshot', label: 'Snapshot' },
   { id: 'tools', label: 'Confluence tools' }, { id: 'jira', label: 'Jira' }, { id: 'planner', label: 'Planner conversion' },
 ] as const;
 
@@ -101,8 +102,9 @@ export default function App() {
               ? <Workspace key={`workspace-${binding.documentId}`} binding={binding} tabUrl={tabUrl} />
               : view === 'scripts'
                 ? <ScriptsPanel key={`scripts-${binding.documentId}`} binding={binding} />
-                : view !== 'audit' && <ToolPanel key={product + binding.documentId} binding={binding} />}
+                : view !== 'audit' && view !== 'snapshot' && <ToolPanel key={product + binding.documentId} binding={binding} />}
           {session.binding && <AuditPanel key={`audit-${session.binding.documentId}`} binding={session.binding} visible={view === 'audit'} tabUrl={tabUrl} />}
+          {session.binding && <SnapshotPanel key={`snapshot-${session.binding.documentId}`} binding={session.binding} visible={view === 'snapshot'} />}
         </>}
   </main>;
 }
