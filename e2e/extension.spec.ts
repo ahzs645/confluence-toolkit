@@ -1521,6 +1521,8 @@ test('Snapshot reads a space without page bodies and a label plan changes only p
     const saved = await download;
     expect(saved.suggestedFilename()).toMatch(/^lifecycler-snapshot-DOCS-\d{4}-\d\d-\d\d\.json$/);
     const snapshot = JSON.parse(await readFile((await saved.path())!, 'utf8'));
+    // Lifecycler keeps a copy of this file as a fixture, to prove its reader accepts what this extension writes.
+    if (process.env.SNAPSHOT_FIXTURE_OUT) await cp((await saved.path())!, process.env.SNAPSHOT_FIXTURE_OUT);
     expect(snapshot).toMatchObject({
       format: 'lifecycler-snapshot-v1', complete: true, issues: [],
       site: { origin: cloud, context: '/wiki', deployment: 'cloud' },
