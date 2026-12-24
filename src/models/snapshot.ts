@@ -20,6 +20,8 @@ export const snapshotRequestSchema = z.strictObject({
   pageLimit: z.number().int().min(1).max(20_000).default(5000),
   /** Text of a workflow app's document report (CSV). Its state and expiry are merged onto pages by title. */
   workflowCsv: z.string().max(8_000_000).optional(),
+  /** Read the state Comala Document Management left on each page, and count the expiry from its approval date. */
+  leftState: z.strictObject({ expiresAfterYears: z.number().min(0).max(20) }).optional(),
 });
 
 const page = z.strictObject({

@@ -102,6 +102,41 @@ export function reportLookup(report: WorkflowEntry[]) {
   return (page: { id: string; title: string }) => byId.get(page.id) ?? byTitle.get(key(page.title));
 }
 
+/** The page properties Comala Document Management writes its state to, the present one first. */
+export const LEFT_STATE_KEYS = ['cdm-status', 'cw-status'];
+
+/**
+ * Reads the state Comala wrote onto a page itself. It stays there when nobody can open Comala any more.
+ * The expiry is not in the property: it is counted from the approval, and only for a page in a final state.
+ * `kept` is the property without its icon, as the evidence for the date.
+ */
+export function readLeftState(value: unknown, expiresAfterYears: number) {
+  if (!value || typeof value !== 'object') return undefined;
+  const { title, state } = value as { title?: unknown; state?: Record<string, unknown> };
+  const kept = { title, state };
+  const name = typeof state?.name === 'string' ? state.name.trim().slice(0, 120) : '';
+  if (!name || /^no workflow/i.test(String(title ?? ''))) return { kept };
+  const approvedAt = state!.final === true ? toIso(String(state!.approvedDate ?? state!.transitionDate ?? '')) : undefined;
+  let expiresAt: string | undefined;
+  if (approvedAt && expiresAfterYears > 0) {
+    const date = new Date(approvedAt);
+    date.setUTCMonth(date.getUTCMonth() + Math.round(expiresAfterYears * 12));
+    expiresAt = date.toISOString();
+  }
+  return { kept, approvedAt, workflow: { state: name, expiresAt } };
+}
+
+/** The approval time most pages share, to the minute, when it is three or more: one person changing many pages at once, not reviews. */
+export function sharedApproval(pages: Snapshot['pages']) {
+  const counts = new Map<string, number>();
+  for (const page of pages) for (const key of LEFT_STATE_KEYS) {
+    const minute = readLeftState(page.properties?.[key], 0)?.approvedAt?.slice(0, 16);
+    if (minute) counts.set(minute, (counts.get(minute) ?? 0) + 1);
+  }
+  const [at, count] = [...counts].sort((a, b) => b[1] - a[1])[0] ?? ['', 0];
+  return count >= 3 ? { at: at + ':00.000Z', count } : undefined;
+}
+
 function fold(label: string) {
   return label.toLowerCase().replace(/[^a-z0-9]/g, '').replace(/(?<=[a-z]{3})s$/, '');
 }
@@ -131,6 +166,7 @@ export function enrichSnapshot(snapshot: Base, report: WorkflowEntry[]): Omit<Sn
   for (const page of snapshot.pages) parents.set(page.id, page);
   const find = reportLookup(report);
   let matched = 0;
+  let left = 0;
 
   const pages = snapshot.pages.map(page => {
     const ancestorIds: string[] = [];
@@ -143,8 +179,11 @@ export function enrichSnapshot(snapshot: Base, report: WorkflowEntry[]): Omit<Sn
       if (!parent) break;
       path.unshift(parent.title);
     }
-    const entry = find(page);
-    if (entry) matched++;
+    const fromReport = find(page);
+    if (fromReport) matched++;
+    // A row in the report is what the workflow app itself said, so it wins over what was left on the page.
+    const entry = fromReport ?? page.workflow;
+    if (!fromReport && entry) left++;
     return { ...page, ancestorIds, path, workflow: entry ? { state: entry.state, expiresAt: entry.expiresAt } : undefined };
   });
 
@@ -157,6 +196,6 @@ export function enrichSnapshot(snapshot: Base, report: WorkflowEntry[]): Omit<Sn
     ...snapshot, pages,
     labels: names.slice(0, 5000).map(name => ({ name, pages: counts.get(name)!,
       similar: compare ? names.filter(other => looksAlike(name, other)).slice(0, 50) : [] })),
-    workflowReport: report.length ? { rows: report.length, matched } : undefined,
+    workflowReport: report.length ? { rows: report.length, matched } : left ? { rows: left, matched: left } : undefined,
   };
 }

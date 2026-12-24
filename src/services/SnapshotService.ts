@@ -2,13 +2,13 @@ import type { Binding, Reply, Site } from '../models/messages';
 import { SNAPSHOT_FORMAT, snapshotSchema, type Snapshot, type SnapshotPage } from '../models/snapshot';
 import type { ToolArgs, ToolName } from '../models/tools';
 import { csvCell } from './AuditExport';
-import { enrichSnapshot, parseWorkflowReport } from './SnapshotEnrich';
+import { enrichSnapshot, LEFT_STATE_KEYS, parseWorkflowReport, readLeftState } from './SnapshotEnrich';
 import { siteLink } from './sites';
 
 export type SnapshotCall = <K extends ToolName>(tool: K, input: ToolArgs<K>) => Promise<Reply>;
 type Json = Record<string, any>;
 type Listing = { results: Json[]; nextCursor?: string; nextStart?: number };
-type Options = { space: string; propertyKeys: string[]; pageLimit: number; workflowCsv?: string };
+type Options = { space: string; propertyKeys: string[]; pageLimit: number; workflowCsv?: string; leftState?: { expiresAfterYears: number } };
 
 const pause = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 const isoDate = (value: unknown) => {
@@ -128,18 +128,32 @@ export async function collectSnapshot(site: Site, identity: Binding['identity'],
       complete = false;
     }
     let properties: Record<string, unknown> | undefined;
-    for (const key of options.propertyKeys) {
+    const readProperty = async (key: string): Promise<unknown> => {
       try {
         const found: Json[] = [];
         await everyPage(call, 'list_page_properties', { pageId: page.id, key, limit: 25 }, signal, items => { found.push(...items); });
-        const property = found.find(item => item.key === key);
-        if (property && JSON.stringify(property.value ?? null).length <= 20_000) (properties ??= {})[key] = property.value;
+        return found.find(item => item.key === key)?.value;
       } catch (error) {
         if (signal.aborted) throw error;
         note(`Property ${key} could not be read. ` + (error instanceof Error ? error.message : ''), page.id);
+        return undefined;
+      }
+    };
+    for (const key of options.propertyKeys) {
+      const value = await readProperty(key);
+      if (value !== undefined && JSON.stringify(value).length <= 20_000) (properties ??= {})[key] = value;
+    }
+    let workflow: SnapshotPage['workflow'];
+    if (options.leftState) {
+      for (const key of LEFT_STATE_KEYS) {
+        const left = readLeftState(await readProperty(key), options.leftState.expiresAfterYears);
+        if (!left) continue;
+        if (JSON.stringify(left.kept).length <= 20_000) (properties ??= {})[key] = left.kept;
+        workflow = left.workflow;
+        break; // the older property is a leftover of an earlier version of the app
       }
     }
-    pages.push({ ...page, labels: labels ?? [], properties });
+    pages.push({ ...page, labels: labels ?? [], properties, workflow });
     if (++done % 20 === 0 || done === awaiting.length) progress(`Read labels for ${done} of ${awaiting.length} pages…`);
   });
   const order = new Map(awaiting.map((page, index) => [page.id, index]));

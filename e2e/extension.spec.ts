@@ -1444,6 +1444,65 @@ test('category removal requires zero live matches and the reviewed option identi
   } finally {await close();}
 });
 
+test('Snapshot reads the state Comala left on pages and counts the expiry from the approval', async () => {
+  const { browser, close, uiUrl } = await openExtension(cloud);
+  try {
+    const tab = await browser.newPage();
+    const left = (name: string, more: object = {}) => ({ title: name, icon: 'data:image/svg+xml;base64,AAAA', state: { name, final: false, ...more } });
+    const approved = (when: string) => left('Published', { final: true, approvedDate: when, approvedVersion: 1, approvedAccountId: 'reviewer' });
+    const values: Record<string, Record<string, unknown>> = {
+      '1': { 'cdm-status': approved('2024-02-29T09:58:01.691Z'), 'cw-status': left('Draft') },
+      '2': { 'cdm-status': approved('2025-06-01T12:00:05.000Z') }, '3': { 'cdm-status': approved('2025-06-01T12:00:06.000Z') }, '4': { 'cdm-status': approved('2025-06-01T12:00:07.000Z') },
+      '5': { 'cw-status': left('Standard Review', { transitionDate: '2026-01-01T00:00:00.000Z' }) },
+      '6': { 'cdm-status': { title: 'No workflow enabled', state: {} } }, '7': {},
+    };
+    const asked: string[] = [];
+    await tab.route(cloud + '/**', async route => {
+      const { pathname, searchParams } = new URL(route.request().url());
+      if (pathname === '/wiki/home') return route.fulfill({ body: '<title>Fixture</title>', contentType: 'text/html' });
+      if (pathname === '/wiki/rest/api/user/current') return json(route, { accountId: 'reader', displayName: 'Reader' });
+      if (pathname === '/wiki/api/v2/spaces') return json(route, { results: [{ id: '10', key: 'DOCS', name: 'Documentation' }] });
+      if (pathname === '/wiki/api/v2/spaces/10/pages') return json(route, { results: Object.keys(values).map(id => ({ id, title: 'Page ' + id, status: 'current', version: { number: 1 } })) });
+      if (pathname.endsWith('/labels')) return json(route, { results: [] });
+      const id = pathname.match(/^\/wiki\/api\/v2\/pages\/(\d+)\/properties$/)?.[1];
+      if (id) {
+        const key = searchParams.get('key')!;
+        asked.push(route.request().method() + ' ' + id + ' ' + key);
+        return json(route, { results: values[id]![key] ? [{ id: '9', key, value: values[id]![key], version: { number: 1 } }] : [] });
+      }
+      return json(route, {}, 404);
+    });
+    await tab.goto(cloud + '/wiki/home');
+    const ui = await browser.newPage();
+    await ui.goto(uiUrl + '/sidepanel.html');
+    await ui.getByRole('button', { name: 'Connect tab' }).click();
+    await expect(ui.getByText('Reader', { exact: true })).toBeVisible();
+    await ui.getByRole('button', { name: 'Snapshot', exact: true }).click();
+    const panel = ui.getByRole('region', { name: 'Space snapshot' });
+    await panel.getByLabel('Space key').fill('DOCS');
+    await panel.getByLabel(/Read the state Comala left/).check();
+    await expect(panel.getByLabel('Years until an approved page expires')).toHaveValue('3');
+    await panel.getByRole('button', { name: 'Pull snapshot' }).click();
+    const result = ui.getByRole('region', { name: 'Snapshot result' });
+    await expect(result).toContainText('Comala left a state on 5 of 7 pages, with an approval date on 4 of them.', { timeout: 15_000 });
+    await expect(result).toContainText('3 pages were approved in the same minute');
+    await expect(result).not.toContainText('report rows');
+    const download = ui.waitForEvent('download');
+    await result.getByRole('button', { name: 'Download snapshot' }).click();
+    const snapshot = JSON.parse(await readFile((await (await download).path())!, 'utf8'));
+    expect(snapshot.issues).toEqual([]);
+    expect(snapshot.workflowReport).toEqual({ rows: 5, matched: 5 });
+    expect(snapshot.pages.map((page: { workflow?: unknown }) => page.workflow)).toEqual([
+      { state: 'Published', expiresAt: '2027-03-01T09:58:01.691Z' }, ...['05', '06', '07'].map(second => ({ state: 'Published', expiresAt: `2028-06-01T12:00:${second}.000Z` })),
+      { state: 'Standard Review' }, undefined, undefined,
+    ]);
+    // The evidence stays in the file, without the icon.
+    expect(snapshot.pages[0].properties).toEqual({ 'cdm-status': { title: 'Published', state: { name: 'Published', final: true, approvedDate: '2024-02-29T09:58:01.691Z', approvedVersion: 1, approvedAccountId: 'reviewer' } } });
+    // Only read, and the older property only where the present one is missing.
+    expect(asked.sort()).toEqual([...Object.keys(values).map(id => `GET ${id} cdm-status`), 'GET 5 cw-status', 'GET 7 cw-status'].sort());
+  } finally { await close(); }
+});
+
 test('Snapshot reads a space without page bodies and a label plan changes only pages that still match', async () => {
   const { browser, close, uiUrl } = await openExtension(cloud);
   const directory = await mkdtemp(join(tmpdir(), 'confluence-plan-'));

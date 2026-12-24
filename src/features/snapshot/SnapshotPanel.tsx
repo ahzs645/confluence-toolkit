@@ -5,6 +5,7 @@ import {
   type LabelPlan, type PlanPreview, type PlanResults, type Snapshot, type SnapshotSchedule,
 } from '../../models/snapshot';
 import { request, runTool } from '../../services/ExtensionCommunicationService';
+import { readLeftState, sharedApproval } from '../../services/SnapshotEnrich';
 import { snapshotCsv, snapshotFileName } from '../../services/SnapshotService';
 import type { Collection, Space } from '../workspace/types';
 
@@ -34,6 +35,10 @@ export function SnapshotPanel({ binding, visible }: { binding: Binding; visible:
   const [records, setRecords] = useState(false);
   const [extraKeys, setExtraKeys] = useState('');
   const [workflowCsv, setWorkflowCsv] = useState<string>();
+  const [leftState, setLeftState] = useState(false);
+  /** What the snapshot on screen was made with. */
+  const [used, setUsed] = useState({ leftUsed: false, csvUsed: false });
+  const [years, setYears] = useState('3');
   const [running, setRunning] = useState<'snapshot' | 'preview' | 'apply'>();
   const [progress, setProgress] = useState('');
   const [error, setError] = useState('');
@@ -70,10 +75,12 @@ export function SnapshotPanel({ binding, visible }: { binding: Binding; visible:
     setRunning('snapshot');
     setError('');
     setSnapshot(undefined);
+    setUsed({ leftUsed: leftState, csvUsed: !!workflowCsv });
     setProgress('Starting…');
     try {
       const propertyKeys = [...new Set([...(records ? [RECORD_KEY] : []), ...extraKeys.split(',').map(key => key.trim()).filter(Boolean)])];
-      setSnapshot(await request<Snapshot>({ type: 'snapshot', documentId, request: { space, propertyKeys, workflowCsv } }));
+      setSnapshot(await request<Snapshot>({ type: 'snapshot', documentId, request: { space, propertyKeys, workflowCsv,
+        leftState: leftState ? { expiresAfterYears: Math.min(20, Math.max(0, Number(years) || 0)) } : undefined } }));
     } catch (error) { setError(message(error, 'The snapshot failed.')); }
     finally { setRunning(undefined); }
   }
@@ -120,6 +127,11 @@ export function SnapshotPanel({ binding, visible }: { binding: Binding; visible:
   }
 
   const stop = <button type="button" onClick={() => void request({ type: 'snapshot:cancel', documentId }).catch(() => {})}>Stop</button>;
+  const { leftUsed, csvUsed } = used;
+  const leftPages = snapshot && leftUsed ? snapshot.pages.flatMap(page => { const value = page.properties?.['cdm-status'] ?? page.properties?.['cw-status']; const left = readLeftState(value, 0); return left?.workflow ? [left] : []; }) : undefined;
+  const leftCount = leftPages?.length;
+  const leftDates = leftPages?.filter(left => left.approvedAt).length;
+  const shared = snapshot && leftUsed ? sharedApproval(snapshot.pages) : undefined;
   const labelCount = snapshot ? new Set(snapshot.pages.flatMap(page => page.labels)).size : 0;
   const updated = results?.results.filter(item => item.status === 'updated').length ?? 0;
   const changes = (add: string[], remove: string[]) => <>
@@ -160,6 +172,11 @@ export function SnapshotPanel({ binding, visible }: { binding: Binding; visible:
               void file.text().then(setWorkflowCsv, () => setError('The workflow report could not be read.'));
             }} /></label>
           <p id="snapshot-report">The CSV export of your workflow app's document report. Each page's state and expiry are added to the snapshot by matching titles.</p>
+          <label className="checkbox"><input type="checkbox" checked={leftState} aria-describedby="snapshot-left" onChange={event => setLeftState(event.target.checked)} />
+            Read the state Comala left on each page (one or two more requests per page)</label>
+          <p id="snapshot-left">Comala Document Management writes a page's state and approval date onto the page. This works without access to Comala, if it was not cleaned up. A row in a workflow report wins over it.</p>
+          {leftState && <label>Years until an approved page expires<input type="number" min={0} max={20} step={0.5} value={years}
+            onChange={event => setYears(event.target.value)} /></label>}
           <button type="submit" className="primary">Pull snapshot</button>
         </fieldset>
       </form>
@@ -189,7 +206,9 @@ export function SnapshotPanel({ binding, visible }: { binding: Binding; visible:
         <div><span>Pages without labels</span><strong>{snapshot.pages.filter(page => !page.labels.length).length}</strong></div>
         <div><span>Problems</span><strong className={snapshot.issues.length ? 'danger' : undefined}>{snapshot.issues.length}</strong></div>
       </div>
-      {snapshot.workflowReport && <p>{snapshot.workflowReport.matched} of {snapshot.workflowReport.rows} workflow report rows matched a page.</p>}
+      {leftCount !== undefined && <p>Comala left a state on {leftCount} of {snapshot.pages.length} pages, with an approval date on {leftDates} of them.{leftCount ? '' : ' If Comala was removed, it may have cleaned up after itself.'}</p>}
+      {shared && <p>{shared.count} pages were approved in the same minute, {new Date(shared.at).toLocaleString()}. That is one change made to many pages, so do not take the date as a review.</p>}
+      {csvUsed && snapshot.workflowReport && <p>{snapshot.workflowReport.matched} of {snapshot.workflowReport.rows} workflow report rows matched a page.</p>}
       {!snapshot.complete && <p role="status">This snapshot is incomplete. Some pages or labels are missing; see the problems below.</p>}
       {snapshot.issues.length > 0 && <details>
         <summary>Problems ({snapshot.issues.length})</summary>
