@@ -189,7 +189,7 @@ export function SnapshotPanel({ binding, visible }: { binding: Binding; visible:
         <div><span>Pages without labels</span><strong>{snapshot.pages.filter(page => !page.labels.length).length}</strong></div>
         <div><span>Problems</span><strong className={snapshot.issues.length ? 'danger' : undefined}>{snapshot.issues.length}</strong></div>
       </div>
-      {snapshot.workflowReport && <p>{snapshot.workflowReport.matched} of {snapshot.workflowReport.rows} workflow report rows matched a page by title.</p>}
+      {snapshot.workflowReport && <p>{snapshot.workflowReport.matched} of {snapshot.workflowReport.rows} workflow report rows matched a page.</p>}
       {!snapshot.complete && <p role="status">This snapshot is incomplete. Some pages or labels are missing; see the problems below.</p>}
       {snapshot.issues.length > 0 && <details>
         <summary>Problems ({snapshot.issues.length})</summary>

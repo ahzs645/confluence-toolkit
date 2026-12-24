@@ -1515,8 +1515,8 @@ test('Snapshot reads a space without page bodies and a label plan changes only p
     await expect(panel.getByRole('alert')).toContainText('needs a title column and a state column');
     expect(requests.length).toBe(before);
     const reportFile = join(directory, 'report.csv');
-    await writeFile(reportFile, 'Title,Workflow,State,Expiration\r\n"Draft guide",Review,Standard Review,-\r\n'
-      + 'released guide,Review,Published,"Nov 24, 2029, 12:24:27 PM"\r\nGone page,Review,Draft,-\r\n');
+    await writeFile(reportFile, 'Content type,Content title,Content ID,Workflow name,Workflow state,Expiration\r\npage,"Old name of the draft guide",101,Review,Standard Review,-\r\n'
+      + 'page,released guide,,Review,Published,"Nov 24, 2029, 11:24:27 PM"\r\npage,Gone page,999,Review,Draft,-\r\n');
     await panel.getByLabel(/Workflow report/).setInputFiles(reportFile);
     await panel.getByRole('button', { name: 'Pull snapshot' }).click();
 
@@ -1549,13 +1549,13 @@ test('Snapshot reads a space without page bodies and a label plan changes only p
       labels: ['admin/draft', 'nurse-all'], ancestorIds: ['100', '500'], path: ['Home', 'Imaging'], workflow: { state: 'Standard Review' },
     });
     expect(snapshot.pages[2].workflow.state).toBe('Published');
-    expect(snapshot.pages[2].workflow.expiresAt).toMatch(/^2029-11-2[45]T/);
+    expect(snapshot.pages[2].workflow.expiresAt).toBe('2029-11-24T23:24:27.000Z');
     expect(snapshot.pages[3]).not.toHaveProperty('workflow');
     expect(snapshot.workflowReport).toEqual({ rows: 3, matched: 2 });
     expect(snapshot.labels).toEqual([
       { name: 'admin/approved', pages: 1, similar: [] }, { name: 'admin/draft', pages: 2, similar: [] }, { name: 'nurse-all', pages: 1, similar: [] },
     ]);
-    await expect(result).toContainText('2 of 3 workflow report rows matched a page by title.');
+    await expect(result).toContainText('2 of 3 workflow report rows matched a page.');
     expect(snapshot.pages[2].labels).toEqual(['admin/approved']);
     expect(snapshot.pages[2].properties).toEqual({ lifecycler: { v: 1, state: 'published', approvedVersion: 4 } });
     const csv = ui.waitForEvent('download');

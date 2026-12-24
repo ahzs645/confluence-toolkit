@@ -9,7 +9,7 @@ import type { Snapshot } from '../models/snapshot';
  * and `labels.ts` in Lifecycler, so both sides agree on the result.
  */
 type Base = Omit<Snapshot, 'labels' | 'workflowReport'>;
-export type WorkflowEntry = { title: string; state: string; expiresAt?: string };
+export type WorkflowEntry = { pageId?: string; title: string; state: string; expiresAt?: string };
 
 /** Splits CSV text into rows, honouring quoted cells, doubled quotes and line breaks inside quotes. */
 export function parseCsv(text: string): string[][] {
@@ -45,26 +45,61 @@ function toIso(value: string | undefined) {
   return Number.isNaN(time) ? undefined : new Date(time).toISOString();
 }
 
+/** Ends in a time zone: Z, GMT, UTC or an offset. */
+const ZONED = /(?:\dz|gmt|utc|[+-]\d{2}:?\d{2})$/i;
+
+/**
+ * An expiry matters as a calendar day. Text without a time zone ("Nov 24, 2029, 11:24:27 PM")
+ * would be read in the reader's own zone and could land on the next day in UTC, so its
+ * date and time are kept as written.
+ */
+function expiryIso(value: string | undefined) {
+  const text = value?.trim();
+  const iso = toIso(text);
+  if (!text || !iso || ZONED.test(text) || /^\d{4}-\d{2}-\d{2}$/.test(text)) return iso;
+  const local = new Date(iso);
+  return new Date(Date.UTC(local.getFullYear(), local.getMonth(), local.getDate(), local.getHours(), local.getMinutes(), local.getSeconds())).toISOString();
+}
+
 /** Reads a workflow app's document report. Columns are found by heading: a title, a state, and an expiry when present. */
 export function parseWorkflowReport(csv: string): WorkflowEntry[] {
   const [header, ...rows] = parseCsv(csv);
   if (!header) throw new Error('The workflow report is empty.');
-  const names = header.map(name => name.trim().toLowerCase());
-  const column = (...options: string[]) => names.findIndex(name => options.some(option => name === option || name.startsWith(option)));
-  const title = column('title', 'page', 'content');
-  const state = column('state', 'status');
+  const names = header.map(name => name.trim().toLowerCase().replace(/[\s_-]+/g, ' '));
+  // Headings differ between the report on screen ("Title", "State") and the fields the vendor lists for the file
+  // ("content title", "workflow state"), so an exact name is tried first, in this order, and a looser one after.
+  const column = (exact: string[], starts: string[] = []) => {
+    for (const name of exact) if (names.includes(name)) return names.indexOf(name);
+    return names.findIndex(name => starts.some(start => name.startsWith(start)));
+  };
+  const title = column(['title', 'content title', 'page title', 'document title', 'page', 'content'], ['title']);
+  const state = column(['state', 'workflow state', 'current state', 'status', 'workflow status'], ['state', 'status']);
+  const id = column(['content id', 'page id', 'contentid', 'pageid', 'document id']);
   if (title < 0 || state < 0) {
     throw new Error(`The workflow report needs a title column and a state column. Found: ${header.join(', ')}.`);
   }
-  const expires = column('expiration', 'expiry', 'expires');
+  const expires = column([], ['expiration', 'expiry', 'expires']);
   const entries: WorkflowEntry[] = [];
   for (const row of rows) {
     const entry: WorkflowEntry = { title: row[title]?.trim() ?? '', state: (row[state]?.trim() ?? '').slice(0, 120) };
     if (!entry.title || !entry.state) continue;
-    entry.expiresAt = toIso(row[expires]);
+    // Only a plain number: a spreadsheet can turn a long id into "2.2E+08", and then the title is the better key.
+    if (/^\d+$/.test(row[id]?.trim() ?? '')) entry.pageId = row[id]!.trim();
+    entry.expiresAt = expiryIso(row[expires]);
     entries.push(entry);
   }
   return entries;
+}
+
+/**
+ * Finds a page's row in the report: by page id when the report has ids, otherwise by title.
+ * A row with an id is never matched by title, so a new page that reuses a title does not take an old page's state.
+ */
+export function reportLookup(report: WorkflowEntry[]) {
+  const key = (title: string) => title.trim().toLowerCase();
+  const byId = new Map(report.filter(entry => entry.pageId).map(entry => [entry.pageId!, entry]));
+  const byTitle = new Map(report.filter(entry => !entry.pageId).map(entry => [key(entry.title), entry]));
+  return (page: { id: string; title: string }) => byId.get(page.id) ?? byTitle.get(key(page.title));
 }
 
 function fold(label: string) {
@@ -94,7 +129,7 @@ export function enrichSnapshot(snapshot: Base, report: WorkflowEntry[]): Omit<Sn
   const parents = new Map<string, { title: string; parentId?: string }>();
   for (const container of snapshot.containers) parents.set(container.id, container);
   for (const page of snapshot.pages) parents.set(page.id, page);
-  const byTitle = new Map(report.map(entry => [entry.title.trim().toLowerCase(), entry]));
+  const find = reportLookup(report);
   let matched = 0;
 
   const pages = snapshot.pages.map(page => {
@@ -108,7 +143,7 @@ export function enrichSnapshot(snapshot: Base, report: WorkflowEntry[]): Omit<Sn
       if (!parent) break;
       path.unshift(parent.title);
     }
-    const entry = byTitle.get(page.title.trim().toLowerCase());
+    const entry = find(page);
     if (entry) matched++;
     return { ...page, ancestorIds, path, workflow: entry ? { state: entry.state, expiresAt: entry.expiresAt } : undefined };
   });
